@@ -1,6 +1,7 @@
 import os
 
 from PySide6.QtCore import QSettings
+from PySide6.QtGui import QColor
 
 from twinscope.app.scratch import cleanup_scratch, new_scratch_pair
 from twinscope.gui import main_window as mw
@@ -29,15 +30,47 @@ def test_scratch_pair_created_and_cleaned(tmp_path, monkeypatch):
 
 def test_blank_session_recompute_highlights(qapp, tmp_path):
     l, r, d = new_scratch_pair()
-    v = BlankTextView(view_colors("light"), left_path=l, right_path=r, scratch_dir=d)
+    colors = view_colors("light")
+    v = BlankTextView(colors, left_path=l, right_path=r, scratch_dir=d)
     v.show()
     v.left_edit.setPlainText("hello\n")
     v.right_edit.setPlainText("hello brave\n")
     v._recompute()
     assert v.stats_label.text() != "" and "1" in v.stats_label.text()  # 1 个差异块
-    assert v.left_edit.extraSelections() == [] or True  # 高亮应用不抛即过;细节在渲染
+    # 替换块:两侧各有 1 行,行级染背景,颜色 = 变更黄(hunk_both)
+    l_sel, r_sel = v.left_edit.extraSelections(), v.right_edit.extraSelections()
+    assert len(l_sel) == len(r_sel) == 1
+    assert l_sel[0].cursor.blockNumber() == 0 and r_sel[0].cursor.blockNumber() == 0
+    assert l_sel[0].format.background().color() == QColor(colors.hunk_both)
+    assert r_sel[0].format.background().color() == QColor(colors.hunk_both)
     v.cleanup()
     assert not os.path.isdir(d)
+
+
+def test_blank_insert_only_highlight(qapp):
+    l, r, d = new_scratch_pair()
+    colors = view_colors("light")
+    v = BlankTextView(colors, left_path=l, right_path=r, scratch_dir=d)
+    v.left_edit.setPlainText("alpha\n")
+    v.right_edit.setPlainText("alpha\nbeta\n")  # 仅右侧多出一行
+    v._recompute()
+    # 仅右侧:右编辑器按 hunk_right 染第 2 行;左编辑器不得有任何选区
+    assert v.left_edit.extraSelections() == []
+    r_sel = v.right_edit.extraSelections()
+    assert len(r_sel) == 1
+    assert r_sel[0].cursor.blockNumber() == 1
+    assert r_sel[0].format.background().color() == QColor(colors.hunk_right)
+    v.cleanup()
+
+
+def test_blank_recompute_debounce_contract(qapp):
+    l, r, d = new_scratch_pair()
+    v = BlankTextView(view_colors("light"), left_path=l, right_path=r, scratch_dir=d)
+    assert v._debounce.interval() == 300
+    assert v._debounce.isSingleShot()
+    v.left_edit.setPlainText("typed\n")
+    assert v._debounce.isActive()  # 编辑触发防抖,超时才重算
+    v.cleanup()
 
 
 def test_save_as(qapp, tmp_path, monkeypatch):
