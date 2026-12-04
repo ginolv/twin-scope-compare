@@ -29,9 +29,40 @@ tests                单元测试(引擎零 Qt)+ GUI offscreen 冒烟
 ## 安装与运行
 
 ```sh
-python -m pip install -e ".[dev]"
-python -m twinscope.gui.main_window    # 或安装后直接运行 twinscope
+python -m pip install -e ".[dev]"      # 运行时依赖 PySide6/charset-normalizer,dev 附带 pytest 与 pyinstaller
 ```
+
+## 从源码启动 GUI
+
+```sh
+cd twin-scope-compare-py
+
+# 方式一:模块方式直接启动(无需安装入口)
+.venv/Scripts/python.exe -m twinscope.gui.main_window
+
+# 方式二:editable 安装后的入口命令(等价)
+python -m pip install -e .
+twinscope
+```
+
+> Linux/macOS 将 `.venv/Scripts/python.exe` 换成 `.venv/bin/python`;
+> 无显示器环境加环境变量 `QT_QPA_PLATFORM=offscreen`。
+
+## 打包 GUI 为 exe(Windows,PyInstaller)
+
+打包入口是 `packaging/launch.py`(绝对导入的启动器——PyInstaller 以脚本方式运行入口文件,包内相对导入会失效):
+
+```sh
+.venv/Scripts/python.exe -m pip install -e ".[dev]"   # dev 依赖已含 pyinstaller>=6
+
+# onedir 模式(推荐):产物 dist/Twinscope/Twinscope.exe,整个 dist/Twinscope 目录即绿色版
+.venv/Scripts/python.exe -m PyInstaller --noconfirm --windowed --name Twinscope packaging/launch.py
+
+# onefile 模式:产物 dist/Twinscope-onefile.exe,单文件、启动稍慢
+.venv/Scripts/python.exe -m PyInstaller --noconfirm --windowed --onefile --name Twinscope-onefile packaging/launch.py
+```
+
+`--windowed` 隐藏控制台;分发只需拷贝 `dist/Twinscope/` 目录(约 117 MB,含 PySide6 运行时)或单个 `Twinscope-onefile.exe`。构建产生的 `build/`、`dist/`、`*.spec` 已被 gitignore。
 
 ## 测试
 
