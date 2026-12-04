@@ -20,7 +20,7 @@
 - 界面文案简体中文(spec §1);MVP 无 CLI(spec §1 非目标)
 - 测试先于实现(TDD);每个任务结束必须 `git commit`
 - 所有命令在仓库根 `twin-scope-compare-py/` 下执行;Windows + Git Bash 环境,用 `python -m pytest`
-- 提交信息格式:`feat|test|docs|chore: 摘要`
+- 提交信息格式:`feat|fix|test|docs|chore: 摘要`
 
 ## 文件结构总览
 
