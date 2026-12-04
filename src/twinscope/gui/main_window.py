@@ -17,13 +17,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..app.image_loader import load_image_array
 from ..app.loader import load_text_side
 from ..app.orchestrator import Worker
 from ..core.diff.engine import compare
+from ..core.image import AlignMode, diff_images
 from ..core.rules.ruleset import BUILT_IN
 from ..core.scan.scanner import FolderScanner
 from ..core.types import CompareOptions, DiffOptions
 from .home import HomeWidget
+from .image_view import ImageSessionView
 from .session import FolderSession, SessionKind, SessionView, TextSession
 from .setup_dialogs import FolderSetupDialog, TextSetupDialog
 from .theme import THEMES, apply_theme, view_colors
@@ -150,6 +153,8 @@ class MainWindow(QMainWindow):
         elif key == "clip":
             # Task 6 接管:文件对比 setup 对话框
             self.statusBar().showMessage("文件对比将在后续版本提供")
+        elif key == "image":
+            self._prompt_image_paths()
 
     # ---- 菜单/工具栏/主题 ----
     def _build_menus(self) -> None:
@@ -164,6 +169,9 @@ class MainWindow(QMainWindow):
         act_nc = QAction("文件对比", self)
         act_nc.triggered.connect(lambda: self._on_card("clip"))
         m_new.addAction(act_nc)
+        act_ni = QAction("图片比较", self)
+        act_ni.triggered.connect(lambda: self._on_card("image"))
+        m_new.addAction(act_ni)
         act_quit = QAction("退出", self)
         act_quit.triggered.connect(self.close)
         m_file.addAction(act_quit)
@@ -370,11 +378,79 @@ class MainWindow(QMainWindow):
         else:
             self._show_error("文本比较失败", msg)
 
+    def _prompt_image_paths(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "选择两个图片文件(按顺序左、右)", "",
+            "图片 (*.png *.jpg *.jpeg *.bmp *.gif *.webp *.tif *.tiff)",
+        )
+        if len(paths) == 2:
+            self._create_image_session(paths[0], paths[1])
+        elif len(paths) == 1:
+            self.statusBar().showMessage("请选择两个图片文件")
+
+    def _create_image_session(self, l: str, r: str) -> None:
+        for p in (l, r):
+            if not os.path.isfile(p):
+                self.statusBar().showMessage(f"文件不存在:{p}")
+                return
+        session = ImageSessionView(self._colors)
+        session.title = self._title_for(SessionKind.IMAGE, "图片比较")
+        session.params = (l, r)
+        self._add_session(session)
+        self._run_image_session(session)
+
+    def _run_image_session(self, session, allow_large: bool = False) -> None:
+        l, r = session.params
+        self._worker_cleanup()
+        self._generation += 1
+        gen = self._generation
+        tol = session.slider.value()
+        worker = Worker(
+            lambda token, progress: self._image_task(l, r, tol, token, allow_large)
+        )
+        worker.progressed.connect(lambda d, t, m: self.statusBar().showMessage(m))
+        worker.done.connect(lambda res, g=gen, s=session: self._image_done(res, g, s))
+        worker.failed.connect(lambda m, g=gen, s=session: self._image_failed(m, g, s))
+        worker.was_cancelled.connect(lambda: self.statusBar().showMessage("已取消"))
+        self._worker = worker
+        self.statusBar().showMessage("正在比较…")
+        worker.start()
+
+    @staticmethod
+    def _image_task(l: str, r: str, tol: int, token, allow_large: bool = False) -> object:
+        a = load_image_array(l, token, allow_large=allow_large)
+        b = load_image_array(r, token, allow_large=allow_large)
+        return (a, b, diff_images(a, b, tol, AlignMode.TOP_LEFT))
+
+    def _image_done(self, result, gen: int, session) -> None:
+        if gen != self._generation or session not in self._sessions:
+            return
+        a, b, res = result
+        session.set_pair(a, b, res)
+        self.statusBar().showMessage(f"图片比较完成:{res.diff_count} 个差异像素")
+
+    def _image_failed(self, msg: str, gen: int, session) -> None:
+        if gen != self._generation or session not in self._sessions:
+            return
+        if msg.startswith("图片 ") and "MP 超过" in msg:
+            ans = QMessageBox.question(self, "大图片确认", msg + "\n仍要比较吗(将降采样)?")
+            if ans == QMessageBox.StandardButton.Yes:
+                self._run_image_session(session, allow_large=True)
+            else:
+                session.set_error("已取消大图片比较")
+            return
+        session.set_error(msg)
+        self.statusBar().showMessage("图片比较失败")
+
     def _rerun_session(self, view: SessionView) -> None:
         if isinstance(view, FolderSession):
             self._start_folder_scan(view)
         elif isinstance(view, TextSession) and view.params is not None:
             self._run_text_session(view)
+        elif isinstance(view, ImageSessionView) and view.params is not None:
+            self._run_image_session(view)
 
     def _show_error(self, title: str, msg: str) -> None:
         QMessageBox.critical(self, title, msg)
