@@ -4,27 +4,26 @@ from __future__ import annotations
 import os
 import sys
 
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QSettings
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QApplication,
-    QLabel,
     QMainWindow,
     QMessageBox,
     QStackedWidget,
     QTabWidget,
-    QVBoxLayout,
-    QWidget,
 )
 
 from ..app.image_loader import load_image_array
 from ..app.loader import load_text_side
 from ..app.orchestrator import Worker
+from ..app.scratch import new_scratch_pair
 from ..core.diff.engine import compare
 from ..core.image import AlignMode, diff_images
 from ..core.rules.ruleset import BUILT_IN
 from ..core.scan.scanner import FolderScanner
 from ..core.types import CompareOptions, DiffOptions
+from .blank_text_view import BlankTextView
 from .home import HomeWidget
 from .image_view import ImageSessionView
 from .session import FolderSession, SessionKind, SessionView, TextSession
@@ -155,6 +154,11 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("文件对比将在后续版本提供")
         elif key == "image":
             self._prompt_image_paths()
+        elif key == "blank":
+            l, r, d = new_scratch_pair()
+            v = BlankTextView(self._colors, left_path=l, right_path=r, scratch_dir=d)
+            v.title = self._title_for(SessionKind.BLANK_TEXT, "空白文本")
+            self._add_session(v)
 
     # ---- 菜单/工具栏/主题 ----
     def _build_menus(self) -> None:
@@ -166,6 +170,9 @@ class MainWindow(QMainWindow):
         act_nt = QAction("文本比较", self)
         act_nt.triggered.connect(lambda: self._on_card("text"))
         m_new.addAction(act_nt)
+        act_nb = QAction("空白文本", self)
+        act_nb.triggered.connect(lambda: self._on_card("blank"))
+        m_new.addAction(act_nb)
         act_nc = QAction("文件对比", self)
         act_nc.triggered.connect(lambda: self._on_card("clip"))
         m_new.addAction(act_nc)
@@ -456,7 +463,7 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, title, msg)
         self.statusBar().showMessage(title)
 
-    def closeEvent(self, ev) -> None:  # noqa: N802
+    def closeEvent(self, ev) -> None:
         self._worker_cleanup()
         for s in list(self._sessions):
             s.cleanup()
