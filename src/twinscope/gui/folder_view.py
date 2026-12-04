@@ -203,17 +203,21 @@ class FolderView(QTreeView):
         self.setRootIsDecorated(True)
         self.doubleClicked.connect(self._on_double)
         # 按需重载(Task 8):待恢复的展开/选中快照,在下次 set_result 后消费
-        self._pending_restore: tuple[set[str], list[str], str | None] | None = None
+        # (expanded=捕获时已展开的目录;known_dirs=捕获时已存在的目录,
+        #  用于区分「用户折叠」与「捕获后新增」的目录)
+        self._pending_restore: tuple[set[str], set[str], list[str], str | None] | None = None
 
     def begin_state_capture(self) -> None:
         """捕获当前展开/选中状态;下一次 set_result 后恢复(供 reload)。"""
         self._pending_restore = self._capture_state()
 
-    def _capture_state(self) -> tuple[set[str], list[str], str | None]:
+    def _capture_state(self) -> tuple[set[str], set[str], list[str], str | None]:
         expanded: set[str] = set()
+        known_dirs: set[str] = set()
         for rel, node in self._model.nodes.items():
             if node.row is None or not node.row.is_dir:
                 continue
+            known_dirs.add(rel)
             idx = self._model.index_of_relpath(rel)
             if idx.isValid() and self.isExpanded(idx):
                 expanded.add(rel)
@@ -228,18 +232,19 @@ class FolderView(QTreeView):
             if cur.isValid() and cur.internalPointer() is not None
             else None
         )
-        return expanded, selected, current
+        return expanded, known_dirs, selected, current
 
-    def _restore_state(self, state: tuple[set[str], list[str], str | None]) -> None:
-        expanded, selected, current = state
-        # set_result 已 expandAll:折叠回此前折叠的目录(新增目录保持展开)
+    def _restore_state(self, state: tuple[set[str], set[str], list[str], str | None]) -> None:
+        expanded, known_dirs, selected, current = state
+        # set_result 已 expandAll:仅把「捕获时已存在且处于折叠状态」的目录重新折叠;
+        # 捕获后才出现的新目录(不在 known_dirs 中)保持展开
         for rel, node in self._model.nodes.items():
             if node.row is None or not node.row.is_dir:
                 continue
             idx = self._model.index_of_relpath(rel)
             if not idx.isValid():
                 continue  # 被过滤隐藏的目录无从展开/折叠,跳过
-            if rel in expanded:
+            if rel in expanded or rel not in known_dirs:
                 self.expand(idx)
             else:
                 self.collapse(idx)

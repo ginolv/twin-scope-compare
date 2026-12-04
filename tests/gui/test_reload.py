@@ -117,6 +117,38 @@ def test_folder_reload_preserves_expansion_selection_filter(qapp, tmp_path):
     assert session.filter_state == (True, True, True, False)  # 过滤保留
 
 
+def test_folder_reload_keeps_new_dirs_expanded(qapp, tmp_path):
+    """重扫后新增目录保持展开;捕获时已存在的目录按捕获时的展开/折叠状态恢复。"""
+    l = tmp_path / "l"
+    r = tmp_path / "r"
+    for side in (l, r):
+        side.mkdir()
+    for name in ("d1", "d2"):
+        (l / name).mkdir()
+        (r / name).mkdir()
+        (l / name / "x.txt").write_text("1", encoding="utf-8")
+        (r / name / "x.txt").write_text("1", encoding="utf-8")
+    w = mw.MainWindow()
+    w.show()
+    w._create_folder_session(str(l), str(r))
+    session = w._sessions[0]
+    v = session.folder_view
+    _wait_until(lambda: v.model().rowCount() == 2, qapp)
+    # 用户折叠已存在的 d1(d2 保持展开)
+    v.collapse(v.model().index_of_relpath("d1"))
+    assert not v.isExpanded(v.model().index_of_relpath("d1"))
+    assert v.isExpanded(v.model().index_of_relpath("d2"))
+    # 捕获时尚不存在的新子目录 → 重扫后应保持展开(而非被折叠)
+    (l / "dnew").mkdir()
+    (l / "dnew" / "n.txt").write_text("n", encoding="utf-8")
+    w._reload_current("both")
+    _wait_until(lambda: v.model().rowCount() == 3, qapp)
+    m = v.model()
+    assert v.isExpanded(m.index_of_relpath("dnew"))  # 新增目录保持展开
+    assert not v.isExpanded(m.index_of_relpath("d1"))  # 捕获时已折叠 → 保持折叠
+    assert v.isExpanded(m.index_of_relpath("d2"))  # 捕获时已展开 → 保持展开
+
+
 def test_image_session_reload_redecodes(qapp, tmp_path):
     lp = tmp_path / "a.png"
     rp = tmp_path / "b.png"
