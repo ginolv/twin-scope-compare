@@ -158,8 +158,11 @@ class ClipSetupDialog(QDialog):
             f"剪贴板:{len(text)} 字符" + ("(为空——选中剪贴板的侧将不可比较)" if empty else "")
         )
         clip_sides = [s for s in ("left", "right") if self._modes[s] == "clipboard"]
+        blocked = bool(clip_sides) and empty
+        # 空剪贴板且侧选了剪贴板 → 红字提示,与禁用确定的守卫同一条件
+        self.clip_info.setStyleSheet("color: #d32f2f;" if blocked else "")
         ok = self.buttons.button(QDialogButtonBox.StandardButton.Ok)
-        ok.setEnabled(not (clip_sides and empty))
+        ok.setEnabled(not blocked)
         for s in ("left", "right"):
             self._rows[s]["combo"].setEnabled(self._modes[s] == "file")
 

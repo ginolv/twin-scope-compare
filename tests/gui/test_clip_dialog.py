@@ -70,6 +70,26 @@ def test_clip_dialog_clipboard_preview(qapp):
     assert "为空" not in dlg.clip_info.text()
 
 
+def test_clip_dialog_empty_clipboard_red_hint(qapp):
+    cb = QApplication.clipboard()
+    cb.clear()
+    dlg = ClipSetupDialog()
+    dlg.set_side_mode("left", "clipboard")
+    dlg.set_side_mode("right", "file")
+    # 剪贴板侧 + 空剪贴板 → 提示红字
+    assert "#d32f2f" in dlg.clip_info.styleSheet()
+    # 恢复:剪贴板有文本 → 样式清除
+    cb.setText("内容")
+    dlg.refresh_clipboard_state()
+    assert dlg.clip_info.styleSheet() == ""
+    # 恢复:剪贴板仍为空,但侧切回文件 → 样式清除
+    cb.clear()
+    dlg.refresh_clipboard_state()
+    assert "#d32f2f" in dlg.clip_info.styleSheet()
+    dlg.set_side_mode("left", "file")
+    assert dlg.clip_info.styleSheet() == ""
+
+
 def test_clip_dialog_mode_switch_disables_path_combo(qapp):
     dlg = ClipSetupDialog()
     dlg.show()
