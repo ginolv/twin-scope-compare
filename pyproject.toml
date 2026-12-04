@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "twinscope"
+version = "0.1.0"
+description = "TwinScope 双镜比对套件(Python/PySide6 版)"
+requires-python = ">=3.11"
+dependencies = ["PySide6>=6.6", "charset-normalizer>=3.3"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+twinscope = "twinscope.gui.main:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/twinscope"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
