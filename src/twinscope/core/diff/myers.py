@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Sequence
 
+from ..types import CancellationToken
+
 
 class LineIds:
     """行文本 → 稳定 int id;比较退化为整数(spec §4.1 关键移植决策)。"""
@@ -19,7 +21,12 @@ class LineIds:
         return i
 
 
-def diff_ids(a: Sequence[int], b: Sequence[int], max_d: int = -1) -> list[tuple[str, int]] | None:
+def diff_ids(
+    a: Sequence[int],
+    b: Sequence[int],
+    max_d: int = -1,
+    token: CancellationToken | None = None,
+) -> list[tuple[str, int]] | None:
     n, m = len(a), len(b)
     if n == 0 and m == 0:
         return []
@@ -52,6 +59,8 @@ def diff_ids(a: Sequence[int], b: Sequence[int], max_d: int = -1) -> list[tuple[
     found = False
     d_final = 0
     for d in range(limit + 1):
+        if token is not None and d % 64 == 0:
+            token.check()
         trace.append(dict(v))
         for k in range(-d, d + 1, 2):
             if k == -d or (k != d and v.get(k - 1, 0) < v.get(k + 1, 0)):

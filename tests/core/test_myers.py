@@ -60,3 +60,15 @@ def test_cutoff_returns_none():
     b = _ids(["w", "x", "y", "z"])
     assert diff_ids(a, b, max_d=2) is None
     assert diff_ids(a, b) is not None  # 不熔断时正常出脚本
+
+
+def test_diff_ids_cancelled_token():
+    import pytest
+
+    from twinscope.core.types import CancellationToken, CancelledError
+
+    tk = CancellationToken()
+    tk.cancel()
+    a = _ids(["a", "b"]); b = _ids(["x", "y"])
+    with pytest.raises(CancelledError):
+        diff_ids(a, b, token=tk)

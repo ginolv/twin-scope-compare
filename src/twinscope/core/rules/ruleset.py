@@ -41,7 +41,7 @@ _BLANK = re.compile(r"\s+")
 @dataclass(frozen=True)
 class RuleSet:
     rule_id: str = "default"
-    include_globs: tuple[str, ...] = ("*",)
+    include_globs: tuple[str, ...] = ("**",)  # 裸 `**` 跨目录,与 BUILT_IN/JSON 默认一致
     exclude_globs: tuple[str, ...] = ()
     exclude_dir_globs: tuple[str, ...] = ()
     ignore_whitespace: bool = False       # 折叠连续空白、去首尾

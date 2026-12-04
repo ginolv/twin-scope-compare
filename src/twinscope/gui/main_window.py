@@ -69,6 +69,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.stack)
         self._pages: dict[str, QWidget] = {}
         self._zombie_workers: list = []
+        self._generation = 0  # 代数守卫:仅接受当前代 worker 的结果,丢弃过期信号
 
         self._build_home()
         self._build_folder_setup()
@@ -329,6 +330,8 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"右侧目录不存在:{r}")
             return
         self._worker_cleanup()
+        self._generation += 1
+        gen = self._generation
         push_recent("folder", l)
         push_recent("folder", r)
         scanner = FolderScanner()
@@ -338,14 +341,16 @@ class MainWindow(QMainWindow):
             lambda token, progress: scanner.compare(l, r, opt, rules, token, progress)
         )
         worker.progressed.connect(lambda d, t, m: self.statusBar().showMessage(m))
-        worker.done.connect(self._folder_done)
+        worker.done.connect(lambda res, g=gen: self._folder_done(res, g))
         worker.failed.connect(lambda m: self._show_error("文件夹比较失败", m))
         worker.was_cancelled.connect(lambda: self.statusBar().showMessage("已取消"))
         self._worker = worker
         self.statusBar().showMessage("正在比较…")
         worker.start()
 
-    def _folder_done(self, result) -> None:
+    def _folder_done(self, result, gen: int) -> None:
+        if gen != self._generation:
+            return
         self.folder_view.set_result(result)
         s = result.stats
         self.statusBar().showMessage(
@@ -375,12 +380,14 @@ class MainWindow(QMainWindow):
                 return
             opt = DiffOptions(max_file_bytes=1 << 62)
         self._worker_cleanup()
+        self._generation += 1
+        gen = self._generation
         push_recent("text", l)
         push_recent("text", r)
         worker = Worker(lambda token, progress: self._text_task(l, r, opt, token))
         worker.progressed.connect(lambda d, t, m: self.statusBar().showMessage(m))
-        worker.done.connect(self._text_done)
-        worker.failed.connect(self._text_failed)
+        worker.done.connect(lambda res, g=gen: self._text_done(res, g))
+        worker.failed.connect(lambda m, g=gen: self._text_failed(m, g))
         worker.was_cancelled.connect(lambda: self.statusBar().showMessage("已取消"))
         self._worker = worker
         self.statusBar().showMessage("正在比较…")
@@ -392,7 +399,9 @@ class MainWindow(QMainWindow):
         rt, _ = load_text_side(r, opt, token)
         return compare(lt, rt, BUILT_IN["default"], opt, token)
 
-    def _text_done(self, result) -> None:
+    def _text_done(self, result, gen: int) -> None:
+        if gen != self._generation:
+            return
         self.text_view.set_result(result)
         if result.identical:
             self.statusBar().showMessage("两个文件相同")
@@ -402,7 +411,9 @@ class MainWindow(QMainWindow):
             )
         self.goto("text_view")
 
-    def _text_failed(self, msg: str) -> None:
+    def _text_failed(self, msg: str, gen: int) -> None:
+        if gen != self._generation:
+            return
         if msg.startswith("疑似二进制文件"):
             QMessageBox.information(
                 self, "无法用文本视图比较", msg + "\n(MVP 暂无十六进制视图)"

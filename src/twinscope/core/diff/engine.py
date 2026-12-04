@@ -130,9 +130,10 @@ def compare(
             identical=True, same_lines=len(la), diff_lines=0,
         )
 
-    limit = opt.max_edit_distance if opt.max_edit_distance >= 0 else 10000
-    # -1(自适应)映射为有限熔断上限:避免大差异文件 O(D²) trace 内存爆炸(Task 7 评审决议)
-    runs = diff_ids(li, ri, limit)
+    limit = opt.max_edit_distance if opt.max_edit_distance >= 0 else 3000
+    # -1(自适应)映射为有限熔断上限:防 O(D²) trace 内存爆炸与外层 D 循环秒级冻结,
+    # 3000 已覆盖绝大多数真实差异(Task 7 评审决议,终评审收紧 10000 → 3000)
+    runs = diff_ids(li, ri, limit, token)
     if runs is None:  # 熔断:整块替换(spec §4.1)
         runs = []
         if li:

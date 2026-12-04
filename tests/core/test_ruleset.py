@@ -78,3 +78,7 @@ def test_source_code_excludes_nested_artifacts():
     assert not rs.matches("x.pyc")
     assert rs.matches("src/x.py")
     assert rs.matches("deep/nested/x.py")
+
+
+def test_bare_ruleset_default_crosses_dirs():
+    assert RuleSet().matches("sub/x.txt")

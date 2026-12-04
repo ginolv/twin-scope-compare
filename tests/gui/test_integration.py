@@ -164,3 +164,20 @@ def test_worker_cleanup_timeout_retains_thread(qapp):
     fake.finished.emit()  # 线程真正结束 → 回收
     qapp.processEvents()
     assert w._zombie_workers == []
+
+
+def test_stale_generation_results_ignored(qapp, tmp_path):
+    from twinscope.core.diff.engine import compare
+    from twinscope.core.rules.ruleset import BUILT_IN
+    l = tmp_path / "a.txt"
+    r = tmp_path / "b.txt"
+    l.write_text("one\n", encoding="utf-8")
+    r.write_text("two\n", encoding="utf-8")
+    w = mw.MainWindow()
+    stale = compare("x\n", "y\n", BUILT_IN["default"])
+    w._generation = 5
+    w._text_done(stale, 3)          # 过期代数
+    assert w.stack.currentWidget() is not w._pages["text_view"]
+    current = compare("one\n", "two\n", BUILT_IN["default"])
+    w._text_done(current, 5)        # 当前代数生效
+    assert w.stack.currentWidget() is w._pages["text_view"]
