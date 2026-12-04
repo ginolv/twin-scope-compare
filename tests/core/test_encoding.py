@@ -1,3 +1,5 @@
+import codecs
+
 from twinscope.core import types as T
 from twinscope.core.text.encoding import decode_bytes, looks_binary
 
@@ -38,3 +40,14 @@ def test_looks_binary():
 def test_decode_result_type():
     r = decode_bytes(b"ok")
     assert isinstance(r, T.DecodeResult)
+
+
+def test_truncated_utf16_bom_falls_through():
+    # UTF-16 BOM + 奇数长度载荷:BOM 分支必须回退而非崩溃(spec §7)
+    r = decode_bytes(codecs.BOM_UTF16_LE + "中".encode("utf-16-le")[:1])
+    assert isinstance(r.text, str)
+
+
+def test_utf8_bom_on_non_utf8_body_falls_through():
+    r = decode_bytes(codecs.BOM_UTF8 + "中文".encode("gbk"))
+    assert isinstance(r.text, str)

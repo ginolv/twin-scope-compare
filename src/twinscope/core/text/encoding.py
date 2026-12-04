@@ -17,7 +17,10 @@ _GB_ENCODINGS = ("gb18030", "gbk", "gb2312", "hz")
 def decode_bytes(data: bytes) -> DecodeResult:
     for bom, enc in _BOMS:
         if data.startswith(bom):
-            return DecodeResult(data.decode(enc), enc)
+            try:
+                return DecodeResult(data.decode(enc), enc)
+            except UnicodeDecodeError:
+                pass  # BOM 与内容不符(如截断的 UTF-16):落入回退链(spec §7)
     try:
         return DecodeResult(data.decode("utf-8"), "utf-8")
     except UnicodeDecodeError:
@@ -38,7 +41,7 @@ def decode_bytes(data: bytes) -> DecodeResult:
             return DecodeResult(data.decode(enc), enc)
         except UnicodeDecodeError:
             continue
-    return DecodeResult(data.decode("latin-1", errors="replace"), "latin-1")
+    return DecodeResult(data.decode("latin-1"), "latin-1")
 
 
 def looks_binary(data: bytes) -> bool:
