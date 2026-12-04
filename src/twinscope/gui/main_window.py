@@ -324,8 +324,10 @@ class MainWindow(QMainWindow):
         )
         worker.progressed.connect(lambda d, t, m: self.statusBar().showMessage(m))
         worker.done.connect(lambda res, g=gen, s=session: self._folder_done(res, g, s))
-        worker.failed.connect(lambda m: self._show_error("文件夹比较失败", m))
-        worker.was_cancelled.connect(lambda: self.statusBar().showMessage("已取消"))
+        worker.failed.connect(lambda m, g=gen, s=session: self._folder_failed(m, g, s))
+        worker.was_cancelled.connect(
+            lambda g=gen, s=session: self._folder_cancelled(g, s)
+        )
         self._worker = worker
         self.statusBar().showMessage("正在比较…")
         worker.start()
@@ -339,6 +341,16 @@ class MainWindow(QMainWindow):
             f"完成:{len(result.rows)} 项(相同 {s.same} / 不同 {s.different}"
             f" / 仅左 {s.left_only} / 仅右 {s.right_only})"
         )
+
+    def _folder_failed(self, msg: str, gen: int, session: FolderSession) -> None:
+        if gen != self._generation or session not in self._sessions:
+            return
+        self._show_error("文件夹比较失败", msg)
+
+    def _folder_cancelled(self, gen: int, session: FolderSession) -> None:
+        if gen != self._generation or session not in self._sessions:
+            return
+        self.statusBar().showMessage("已取消")
 
     def _create_text_session(
         self,

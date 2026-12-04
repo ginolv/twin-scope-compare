@@ -1,6 +1,30 @@
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QObject, QSettings, Signal
 
 from twinscope.gui import main_window as mw
+
+
+class FakeWorker(QObject):
+    """替身 Worker:只保留信号挂接面,不发线程(用于守卫连线测试)。"""
+
+    progressed = Signal(int, int, str)
+    done = Signal(object)
+    failed = Signal(str)
+    was_cancelled = Signal()
+
+    def __init__(self, fn, parent=None) -> None:
+        super().__init__(parent)
+
+    def start(self) -> None:
+        pass
+
+    def cancel(self) -> None:
+        pass
+
+    def isRunning(self) -> bool:
+        return False
+
+    def wait(self, ms: int = 0) -> bool:
+        return True
 
 
 def test_home_when_no_sessions(qapp):
@@ -59,3 +83,51 @@ def test_theme_persist(qapp, tmp_path, monkeypatch):
     w._set_theme("dark")
     assert w._theme == "dark"
     assert mw._settings().value("theme") == "dark"
+
+
+def test_folder_failed_guard(qapp, tmp_path, monkeypatch):
+    l = tmp_path / "l"
+    r = tmp_path / "r"
+    l.mkdir()
+    r.mkdir()
+    monkeypatch.setattr(mw, "Worker", FakeWorker)
+    w = mw.MainWindow()
+    w._create_folder_session(str(l), str(r))
+    s = w._sessions[0]
+    wk = w._worker
+    shown = []
+    monkeypatch.setattr(w, "_show_error", lambda title, msg: shown.append(title))
+    gen = w._generation
+
+    # 过期代数的失败 → 忽略
+    w._generation = gen + 1
+    wk.failed.emit("boom")
+    assert shown == []
+    # 当前代数的失败 → 报错
+    w._generation = gen
+    wk.failed.emit("boom")
+    assert shown == ["文件夹比较失败"]
+    # 已关闭会话的失败 → 忽略
+    w._sessions.remove(s)
+    wk.failed.emit("boom2")
+    assert shown == ["文件夹比较失败"]
+
+
+def test_folder_cancel_guard(qapp, tmp_path, monkeypatch):
+    l = tmp_path / "l"
+    r = tmp_path / "r"
+    l.mkdir()
+    r.mkdir()
+    monkeypatch.setattr(mw, "Worker", FakeWorker)
+    w = mw.MainWindow()
+    w._create_folder_session(str(l), str(r))
+    wk = w._worker
+
+    # 过期代数的取消 → 不刷状态栏
+    w._generation += 1
+    wk.was_cancelled.emit()
+    assert w.statusBar().currentMessage() != "已取消"
+    # 当前代数的取消 → 提示已取消
+    w._generation -= 1
+    wk.was_cancelled.emit()
+    assert w.statusBar().currentMessage() == "已取消"
