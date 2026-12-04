@@ -1,4 +1,4 @@
-"""主窗口:大卡首页 + 路径页 + 视图区 + 菜单/工具栏 + QSettings(spec §5.1)。"""
+"""主窗口:多标签会话工作区(Tab)+ 大卡首页 + 菜单/工具栏(一期规格 §3)。"""
 from __future__ import annotations
 
 import os
@@ -8,14 +8,11 @@ from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QApplication,
-    QComboBox,
-    QFileDialog,
-    QHBoxLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
-    QPushButton,
     QStackedWidget,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -26,8 +23,9 @@ from ..core.diff.engine import compare
 from ..core.rules.ruleset import BUILT_IN
 from ..core.scan.scanner import FolderScanner
 from ..core.types import CompareOptions, DiffOptions
-from .folder_view import FolderView
-from .text_view import TextCompareView
+from .home import HomeWidget
+from .session import FolderSession, SessionKind, SessionView, TextSession
+from .setup_dialogs import FolderSetupDialog, TextSetupDialog
 from .theme import THEMES, apply_theme, view_colors
 
 ORG = "TwinScope"
@@ -59,173 +57,113 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("TwinScope 双镜比对(Python 版)")
+        self.setWindowIcon(self.windowIcon())
         self.resize(1100, 720)
         self._theme = str(_settings().value("theme", "system") or "system")
         geo = _settings().value("geometry")
         if geo is not None:
             self.restoreGeometry(geo)
 
-        self.stack = QStackedWidget()
-        self.setCentralWidget(self.stack)
-        self._pages: dict[str, QWidget] = {}
+        self._colors = view_colors(self._theme)
         self._zombie_workers: list = []
-        self._generation = 0  # 代数守卫:仅接受当前代 worker 的结果,丢弃过期信号
+        self._generation = 0  # 代数守卫:仅接受当前代 worker 的结果
+        self._sessions: list[SessionView] = []
+        self._title_counters: dict[SessionKind, int] = {}
 
-        self._build_home()
-        self._build_folder_setup()
-        self._build_text_setup()
-        self._build_view_pages()
-        self._wire_drill_down()
+        # 首页与 tabs 二选一显示:无会话 → 首页;有会话 → tabs(FR-01-07)
+        self.home = HomeWidget()
+        self.tabs = QTabWidget()
+        self.tabs.setTabsClosable(True)
+        self.tabs.setMovable(True)
+        self.tabs.tabCloseRequested.connect(self._close_session)
+        self.tabs.currentChanged.connect(lambda _i: self._update_action_context())
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.home)
+        self.stack.addWidget(self.tabs)
+        self.setCentralWidget(self.stack)
+
+        self.home.cardClicked.connect(self._on_card)
         self._build_menus()
         self._build_toolbar()
         self.statusBar().showMessage("就绪")
         self._set_theme(self._theme, save=False)
+        self._update_action_context()
 
-    # ---- 页面构建 ----
-    def _add_page(self, name: str, page: QWidget) -> None:
-        self._pages[name] = page
-        self.stack.addWidget(page)
+    # ---- 会话管理 ----
+    def _current_session(self) -> SessionView | None:
+        w = self.tabs.currentWidget()
+        return w if isinstance(w, SessionView) else None
 
-    def goto(self, name: str) -> None:
-        self.stack.setCurrentWidget(self._pages[name])
+    def _add_session(self, view: SessionView) -> int:
+        self._sessions.append(view)
+        idx = self.tabs.addTab(view, view.title)
+        self._wire_session(view)
+        self.stack.setCurrentWidget(self.tabs)
+        self.tabs.setCurrentIndex(idx)
+        self._update_action_context()
+        return idx
 
-    def _card(self, title: str, desc: str) -> QPushButton:
-        b = QPushButton(f"{title}\n\n{desc}")
-        b.setMinimumSize(280, 140)
-        b.setStyleSheet("text-align:center; font-size:12pt;")
-        return b
+    def _close_session(self, index: int) -> None:
+        w = self.tabs.widget(index)
+        if isinstance(w, SessionView):
+            w.cleanup()
+            self._sessions.remove(w)
+        self.tabs.removeTab(index)
+        if not self._sessions:
+            self.stack.setCurrentWidget(self.home)
+        self._update_action_context()
 
-    def _build_home(self) -> None:
-        page = QWidget()
-        lay = QVBoxLayout(page)
-        lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        title = QLabel("TwinScope 双镜比对")
-        f = title.font()
-        f.setPointSize(20)
-        f.setBold(True)
-        title.setFont(f)
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        sub = QLabel("选择一种比较方式开始")
-        sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lay.addWidget(title)
-        lay.addWidget(sub)
-        lay.addSpacing(24)
-        row = QHBoxLayout()
-        row.addStretch()
-        self.btn_folder_card = self._card("文件夹比较", "递归比较两个目录\n双击文件下钻文本比较")
-        self.btn_text_card = self._card("文本比较", "并排对比两个文件的逐行差异")
-        row.addWidget(self.btn_folder_card)
-        row.addSpacing(16)
-        row.addWidget(self.btn_text_card)
-        row.addStretch()
-        lay.addLayout(row)
-        self.btn_folder_card.clicked.connect(lambda: self.goto("folder_setup"))
-        self.btn_text_card.clicked.connect(lambda: self.goto("text_setup"))
-        self._add_page("home", page)
+    def _wire_session(self, view: SessionView) -> None:
+        view.statusMessage.connect(lambda m: self.statusBar().showMessage(m))
+        view.rerunRequested.connect(lambda v=view: self._rerun_session(v))
+        if isinstance(view, FolderSession):
+            view.openTextCompare.connect(lambda l, r: self._create_text_session(
+                ("file", l), ("file", r), title_hint=os.path.basename(l)
+            ))
 
-    def _path_row(self, label: str, kind: str, is_dir: bool) -> tuple[QWidget, QComboBox]:
-        box = QWidget()
-        h = QHBoxLayout(box)
-        h.setContentsMargins(0, 0, 0, 0)
-        h.addWidget(QLabel(label))
-        combo = QComboBox()
-        combo.setEditable(True)
-        for p in load_recents(kind):
-            combo.addItem(p)
-        browse = QPushButton("浏览…")
+    def _title_for(self, kind: SessionKind, base: str) -> str:
+        n = self._title_counters.get(kind, 0) + 1
+        self._title_counters[kind] = n
+        return f"{base} {n}"
 
-        def on_browse() -> None:
-            if is_dir:
-                path = QFileDialog.getExistingDirectory(box, "选择目录", combo.currentText())
-            else:
-                path, _ = QFileDialog.getOpenFileName(box, "选择文件", combo.currentText())
-            if path:
-                combo.setEditText(path)
+    def _update_action_context(self) -> None:
+        cur = self._current_session()
+        self.act_compare.setEnabled(cur is not None)
+        self.act_prev_diff.setEnabled(bool(cur and cur.can_diff_nav))
+        self.act_next_diff.setEnabled(bool(cur and cur.can_diff_nav))
+        for act in getattr(self, "_filter_actions", []):
+            act.setEnabled(bool(cur and cur.can_filter))
+        if cur is None or not cur.can_filter:
+            for act in getattr(self, "_filter_actions", []):
+                act.setChecked(True)
 
-        browse.clicked.connect(on_browse)
-        h.addWidget(combo, 1)
-        h.addWidget(browse)
-        return box, combo
-
-    def _build_folder_setup(self) -> None:
-        page = QWidget()
-        v = QVBoxLayout(page)
-        title = QLabel("文件夹比较")
-        f = title.font()
-        f.setPointSize(14)
-        f.setBold(True)
-        title.setFont(f)
-        v.addWidget(title)
-        row_l, self.folder_left = self._path_row("左侧目录", "folder", True)
-        row_r, self.folder_right = self._path_row("右侧目录", "folder", True)
-        v.addWidget(row_l)
-        v.addWidget(row_r)
-        self.btn_folder_compare = QPushButton("比较")
-        self.btn_folder_compare.clicked.connect(self.start_folder_compare)
-        v.addWidget(self.btn_folder_compare)
-        back = QPushButton("返回首页")
-        back.clicked.connect(lambda: self.goto("home"))
-        h = QHBoxLayout()
-        h.addWidget(back)
-        h.addStretch()
-        v.addLayout(h)
-        v.addStretch()
-        self._add_page("folder_setup", page)
-        self.btn_folder_back = back
-
-    def _build_text_setup(self) -> None:
-        page = QWidget()
-        v = QVBoxLayout(page)
-        title = QLabel("文本比较")
-        f = title.font()
-        f.setPointSize(14)
-        f.setBold(True)
-        title.setFont(f)
-        v.addWidget(title)
-        row_l, self.text_left = self._path_row("左侧文件", "text", False)
-        row_r, self.text_right = self._path_row("右侧文件", "text", False)
-        v.addWidget(row_l)
-        v.addWidget(row_r)
-        self.btn_text_compare = QPushButton("比较")
-        self.btn_text_compare.clicked.connect(self.start_text_compare)
-        v.addWidget(self.btn_text_compare)
-        back = QPushButton("返回首页")
-        back.clicked.connect(lambda: self.goto("home"))
-        h = QHBoxLayout()
-        h.addWidget(back)
-        h.addStretch()
-        v.addLayout(h)
-        v.addStretch()
-        self._add_page("text_setup", page)
-        self.btn_text_back = back
-
-    def _build_view_pages(self) -> None:
-        self._colors = view_colors(self._theme)
-        folder_page = QWidget()
-        fv = QVBoxLayout(folder_page)
-        fv.setContentsMargins(0, 0, 0, 0)
-        self.folder_view = FolderView(folder_page)
-        fv.addWidget(self.folder_view)
-        self._add_page("folder_view", folder_page)
-
-        self.text_view = TextCompareView(self._colors)
-        self._add_page("text_view", self.text_view)
-        self.text_view.status_message.connect(
-            lambda m: self.statusBar().showMessage(m)
-        )
-
-    def _wire_drill_down(self) -> None:
-        self.folder_view.open_text_compare.connect(self._open_from_folder)
-
-    def _open_from_folder(self, l: str, r: str) -> None:
-        self.start_text_compare(l, r)
+    # ---- 新建会话入口 ----
+    def _on_card(self, key: str) -> None:
+        if key == "folder":
+            dlg = FolderSetupDialog(self)
+            if dlg.exec() == FolderSetupDialog.DialogCode.Accepted:
+                self._create_folder_session(dlg.left_path, dlg.right_path)
+        elif key == "text":
+            dlg = TextSetupDialog(self)
+            if dlg.exec() == TextSetupDialog.DialogCode.Accepted:
+                self._create_text_session(("file", dlg.left_path), ("file", dlg.right_path))
+        elif key == "clip":
+            # Task 6 接管:文件对比 setup 对话框
+            self.statusBar().showMessage("文件对比将在后续版本提供")
 
     # ---- 菜单/工具栏/主题 ----
     def _build_menus(self) -> None:
         m_file = self.menuBar().addMenu("文件(&F)")
-        act_new = QAction("新建会话", self)
-        act_new.triggered.connect(lambda: self.goto("home"))
-        m_file.addAction(act_new)
+        m_new = m_file.addMenu("新建会话")
+        act_nf = QAction("文件夹比较", self)
+        act_nf.triggered.connect(lambda: self._on_card("folder"))
+        m_new.addAction(act_nf)
+        act_nt = QAction("文本比较", self)
+        act_nt.triggered.connect(lambda: self._on_card("text"))
+        m_new.addAction(act_nt)
+        act_nc = QAction("文件对比", self)
+        act_nc.triggered.connect(lambda: self._on_card("clip"))
+        m_new.addAction(act_nc)
         act_quit = QAction("退出", self)
         act_quit.triggered.connect(self.close)
         m_file.addAction(act_quit)
@@ -244,7 +182,7 @@ class MainWindow(QMainWindow):
         tb = self.addToolBar("主工具栏")
         tb.setMovable(False)
         act_home = QAction("新建", self)
-        act_home.triggered.connect(lambda: self.goto("home"))
+        act_home.triggered.connect(lambda: self.stack.setCurrentWidget(self.home))
         tb.addAction(act_home)
         self.act_compare = QAction("比较", self)
         self.act_compare.triggered.connect(self._run_current_compare)
@@ -255,37 +193,24 @@ class MainWindow(QMainWindow):
         self.act_next_diff.triggered.connect(self._next_diff)
         tb.addAction(self.act_prev_diff)
         tb.addAction(self.act_next_diff)
-        tb.addSeparator()
-        self.act_f_same = QAction("相同", self)
-        self.act_f_diff = QAction("差异", self)
-        self.act_f_left = QAction("仅左侧", self)
-        self.act_f_right = QAction("仅右侧", self)
-        for act in (self.act_f_same, self.act_f_diff, self.act_f_left, self.act_f_right):
-            act.setCheckable(True)
-            act.setChecked(True)
-            act.toggled.connect(lambda _=False: self._update_folder_filter())
-            tb.addAction(act)
 
     def _run_current_compare(self) -> None:
-        cur = self.stack.currentWidget()
-        if cur is self._pages["folder_setup"]:
-            self.start_folder_compare()
-        elif cur is self._pages["text_setup"]:
-            self.start_text_compare()
+        cur = self._current_session()
+        if cur is not None:
+            cur.rerunRequested.emit()
 
     def _update_folder_filter(self) -> None:
-        self.folder_view.set_filter(
-            self.act_f_same.isChecked(),
-            self.act_f_diff.isChecked(),
-            self.act_f_left.isChecked(),
-            self.act_f_right.isChecked(),
-        )
+        pass  # Task 7 以视图菜单过滤取代(过滤状态移入 FolderSession)
 
     def _next_diff(self) -> None:
-        self.text_view.jump_diff(1)
+        cur = self._current_session()
+        if cur is not None and cur.can_diff_nav:
+            cur.jump_diff(1)
 
     def _prev_diff(self) -> None:
-        self.text_view.jump_diff(-1)
+        cur = self._current_session()
+        if cur is not None and cur.can_diff_nav:
+            cur.jump_diff(-1)
 
     def _set_theme(self, name: str, save: bool = True) -> None:
         self._theme = name
@@ -297,7 +222,7 @@ class MainWindow(QMainWindow):
         if save:
             _settings().setValue("theme", name)
 
-    # ---- 比较编排(spec §6) ----
+    # ---- 比较编排(会话化;保留代数守卫与僵尸回收) ----
     def _worker_cleanup(self) -> None:
         w = getattr(self, "_worker", None)
         if w is None:
@@ -305,8 +230,6 @@ class MainWindow(QMainWindow):
         if w.isRunning():
             w.cancel()
             if not w.wait(2000):
-                # 超时:保留引用直至线程真正结束再回收
-                # (finished→deleteLater 连接不持有引用;运行中的 QThread 被 GC 会原生崩溃)
                 self._zombie_workers.append(w)
                 w.finished.connect(lambda ww=w: self._reap_zombie(ww))
                 self._worker = None
@@ -320,15 +243,22 @@ class MainWindow(QMainWindow):
             pass
         w.deleteLater()
 
-    def start_folder_compare(self) -> None:
-        l = self.folder_left.currentText().strip()
-        r = self.folder_right.currentText().strip()
+    def _create_folder_session(self, l: str, r: str) -> None:
+        l, r = l.strip(), r.strip()
         if not os.path.isdir(l):
             self.statusBar().showMessage(f"左侧目录不存在:{l}")
             return
         if not os.path.isdir(r):
             self.statusBar().showMessage(f"右侧目录不存在:{r}")
             return
+        session = FolderSession(self._colors)
+        session.left_root, session.right_root = l, r
+        session.title = self._title_for(SessionKind.FOLDER, "文件夹比较")
+        self._add_session(session)
+        session.rerunRequested.emit()
+
+    def _start_folder_scan(self, session: FolderSession) -> None:
+        l, r = session.left_root, session.right_root
         self._worker_cleanup()
         self._generation += 1
         gen = self._generation
@@ -341,86 +271,110 @@ class MainWindow(QMainWindow):
             lambda token, progress: scanner.compare(l, r, opt, rules, token, progress)
         )
         worker.progressed.connect(lambda d, t, m: self.statusBar().showMessage(m))
-        worker.done.connect(lambda res, g=gen: self._folder_done(res, g))
+        worker.done.connect(lambda res, g=gen, s=session: self._folder_done(res, g, s))
         worker.failed.connect(lambda m: self._show_error("文件夹比较失败", m))
         worker.was_cancelled.connect(lambda: self.statusBar().showMessage("已取消"))
         self._worker = worker
         self.statusBar().showMessage("正在比较…")
         worker.start()
 
-    def _folder_done(self, result, gen: int) -> None:
-        if gen != self._generation:
+    def _folder_done(self, result, gen: int, session: FolderSession) -> None:
+        if gen != self._generation or session not in self._sessions:
             return
-        self.folder_view.set_result(result)
+        session.set_result(result)
         s = result.stats
         self.statusBar().showMessage(
             f"完成:{len(result.rows)} 项(相同 {s.same} / 不同 {s.different}"
             f" / 仅左 {s.left_only} / 仅右 {s.right_only})"
         )
-        self.goto("folder_view")
 
-    def start_text_compare(self, l: str | None = None, r: str | None = None) -> None:
-        l = l or self.text_left.currentText().strip()
-        r = r or self.text_right.currentText().strip()
-        if not os.path.isfile(l):
-            self.statusBar().showMessage(f"左侧文件不存在:{l}")
+    def _create_text_session(
+        self,
+        l_src: tuple,
+        r_src: tuple,
+        kind: SessionKind = SessionKind.TEXT,
+        title_hint: str | None = None,
+    ) -> None:
+        if not self._validate_text_sources(l_src, r_src):
             return
-        if not os.path.isfile(r):
-            self.statusBar().showMessage(f"右侧文件不存在:{r}")
+        opt = self._big_file_confirm(l_src, r_src)
+        if opt is None:
             return
+        session = TextSession(self._colors, kind=kind,
+                              title=title_hint or self._title_for(kind, "文本比较" if kind is SessionKind.TEXT else "文件对比"))
+        session.params = (l_src, r_src, opt)
+        self._add_session(session)
+        session.rerunRequested.emit()
+
+    def _validate_text_sources(self, l_src: tuple, r_src: tuple) -> bool:
+        for side, src in (("左侧", l_src), ("右侧", r_src)):
+            if src[0] == "file" and not os.path.isfile(src[1]):
+                self.statusBar().showMessage(f"{side}文件不存在:{src[1]}")
+                return False
+        return True
+
+    def _big_file_confirm(self, l_src: tuple, r_src: tuple) -> DiffOptions | None:
         opt = DiffOptions()
-        over = [p for p in (l, r) if os.path.getsize(p) > opt.max_file_bytes]
+        paths = [src[1] for src in (l_src, r_src) if src[0] == "file"]
+        over = [p for p in paths if os.path.getsize(p) > opt.max_file_bytes]
         if over:
             cap = opt.max_file_bytes // (1024 * 1024)
             ans = QMessageBox.question(
-                self, "大文件确认",
-                f"{len(over)} 个文件超过 {cap} MB,继续比较吗?",
+                self, "大文件确认", f"{len(over)} 个文件超过 {cap} MB,继续比较吗?"
             )
             if ans != QMessageBox.StandardButton.Yes:
-                return
+                return None
             opt = DiffOptions(max_file_bytes=1 << 62)
+        return opt
+
+    def _run_text_session(self, session: TextSession) -> None:
+        l_src, r_src, opt = session.params
         self._worker_cleanup()
         self._generation += 1
         gen = self._generation
-        push_recent("text", l)
-        push_recent("text", r)
-        worker = Worker(lambda token, progress: self._text_task(l, r, opt, token))
+        for src in (l_src, r_src):
+            if src[0] == "file":
+                push_recent("text", src[1])
+        worker = Worker(lambda token, progress: self._text_task(l_src, r_src, opt, token))
         worker.progressed.connect(lambda d, t, m: self.statusBar().showMessage(m))
-        worker.done.connect(lambda res, g=gen: self._text_done(res, g))
-        worker.failed.connect(lambda m, g=gen: self._text_failed(m, g))
+        worker.done.connect(lambda res, g=gen, s=session: self._text_done(res, g, s))
+        worker.failed.connect(lambda m, g=gen, s=session: self._text_failed(m, g, s))
         worker.was_cancelled.connect(lambda: self.statusBar().showMessage("已取消"))
         self._worker = worker
         self.statusBar().showMessage("正在比较…")
         worker.start()
 
     @staticmethod
-    def _text_task(l: str, r: str, opt: DiffOptions, token) -> object:
-        lt, _ = load_text_side(l, opt, token)
-        rt, _ = load_text_side(r, opt, token)
-        return compare(lt, rt, BUILT_IN["default"], opt, token)
+    def _text_task(l_src: tuple, r_src: tuple, opt: DiffOptions, token) -> object:
+        lt = load_text_side(l_src[1], opt, token) if l_src[0] == "file" else (l_src[1] or "", "clipboard")
+        rt = load_text_side(r_src[1], opt, token) if r_src[0] == "file" else (r_src[1] or "", "clipboard")
+        return compare(lt[0], rt[0], BUILT_IN["default"], opt, token)
 
-    def _text_done(self, result, gen: int) -> None:
-        if gen != self._generation:
+    def _text_done(self, result, gen: int, session: TextSession) -> None:
+        if gen != self._generation or session not in self._sessions:
             return
-        self.text_view.set_result(result)
+        session.set_result(result)
         if result.identical:
             self.statusBar().showMessage("两个文件相同")
         else:
             self.statusBar().showMessage(
                 f"完成:{len(result.hunks)} 个差异块,{result.diff_lines} 行差异"
             )
-        self.goto("text_view")
 
-    def _text_failed(self, msg: str, gen: int) -> None:
-        if gen != self._generation:
+    def _text_failed(self, msg: str, gen: int, session: TextSession) -> None:
+        if gen != self._generation or session not in self._sessions:
             return
         if msg.startswith("疑似二进制文件"):
-            QMessageBox.information(
-                self, "无法用文本视图比较", msg + "\n(MVP 暂无十六进制视图)"
-            )
+            QMessageBox.information(self, "无法用文本视图比较", msg + "\n(MVP 暂无十六进制视图)")
             self.statusBar().showMessage("二进制文件已跳过")
         else:
             self._show_error("文本比较失败", msg)
+
+    def _rerun_session(self, view: SessionView) -> None:
+        if isinstance(view, FolderSession):
+            self._start_folder_scan(view)
+        elif isinstance(view, TextSession) and view.params is not None:
+            self._run_text_session(view)
 
     def _show_error(self, title: str, msg: str) -> None:
         QMessageBox.critical(self, title, msg)
@@ -428,6 +382,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, ev) -> None:  # noqa: N802
         self._worker_cleanup()
+        for s in list(self._sessions):
+            s.cleanup()
         _settings().setValue("geometry", self.saveGeometry())
         _settings().setValue("theme", self._theme)
         super().closeEvent(ev)

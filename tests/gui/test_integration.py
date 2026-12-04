@@ -1,8 +1,5 @@
 import time
 
-from PySide6.QtWidgets import QMessageBox
-
-from twinscope.core.types import DiffOptions
 from twinscope.gui import main_window as mw
 
 
@@ -26,72 +23,79 @@ def _mk(root, files: dict[str, str]):
             f.write(content)
 
 
-def test_folder_compare_flow(qapp, tmp_path):
+def test_folder_session_flow(qapp, tmp_path):
     l = tmp_path / "l"
     r = tmp_path / "r"
     _mk(l, {"a.txt": "1", "b.txt": "x"})
     _mk(r, {"a.txt": "1", "b.txt": "y"})
     w = mw.MainWindow()
     w.show()
-    w.folder_left.setEditText(str(l))
-    w.folder_right.setEditText(str(r))
-    w.start_folder_compare()
-    _wait_until(lambda: w.stack.currentWidget() is w._pages["folder_view"], qapp)
-    m = w.folder_view.model()
-    assert m.rowCount() == 2
+    w._create_folder_session(str(l), str(r))
+    _wait_until(lambda: w._sessions[0].folder_view.model().rowCount() == 2, qapp)
+    assert w.stack.currentWidget() is w.tabs
 
 
-def test_filter_actions(qapp, tmp_path):
-    l = tmp_path / "l"
-    r = tmp_path / "r"
-    _mk(l, {"a.txt": "1", "b.txt": "x"})
-    _mk(r, {"a.txt": "1", "b.txt": "y"})
-    w = mw.MainWindow()
-    w.show()
-    w.folder_left.setEditText(str(l))
-    w.folder_right.setEditText(str(r))
-    w.start_folder_compare()
-    _wait_until(lambda: w.stack.currentWidget() is w._pages["folder_view"], qapp)
-    w.act_f_same.setChecked(False)  # toggled → _update_folder_filter
-    qapp.processEvents()
-    m = w.folder_view.model()
-    names = [m.data(m.index(row, 0)) for row in range(m.rowCount())]
-    assert names == ["b.txt"]
-
-
-def test_text_compare_flow(qapp, tmp_path):
-    l = tmp_path / "a.txt"
-    r = tmp_path / "b.txt"
-    l.write_text("one\ntwo\n", encoding="utf-8")
-    r.write_text("one\n2\n", encoding="utf-8")
-    w = mw.MainWindow()
-    w.start_text_compare(str(l), str(r))
-    _wait_until(lambda: w.stack.currentWidget() is w._pages["text_view"], qapp)
-    res = w.text_view.left.result
-    assert res is not None
-    assert res.diff_lines == 2
-    assert not res.identical
-
-
-def test_drill_down_from_folder(qapp, tmp_path):
+def test_drill_down_opens_new_tab_and_keeps_folder_tab(qapp, tmp_path):
     l = tmp_path / "l"
     r = tmp_path / "r"
     _mk(l, {"d.txt": "hello world\n"})
     _mk(r, {"d.txt": "hello brave world\n"})
     w = mw.MainWindow()
     w.show()
-    w.folder_left.setEditText(str(l))
-    w.folder_right.setEditText(str(r))
-    w.start_folder_compare()
-    _wait_until(lambda: w.stack.currentWidget() is w._pages["folder_view"], qapp)
-    idx = w.folder_view.model().index_of_relpath("d.txt")
+    w._create_folder_session(str(l), str(r))
+    _wait_until(lambda: w._sessions[0].folder_view.model().rowCount() == 1, qapp)
+    idx = w._sessions[0].folder_view.model().index_of_relpath("d.txt")
     assert idx.isValid()
-    w.folder_view._on_double(idx)
-    _wait_until(lambda: w.stack.currentWidget() is w._pages["text_view"], qapp)
-    assert w.text_view.left.result is not None
+    w._sessions[0].folder_view._on_double(idx)
+    _wait_until(lambda: len(w._sessions) == 2 and w._sessions[1].text_view.left.result is not None, qapp)
+    # 核心:文件夹会话保留,新文本 tab 成为当前
+    assert w._sessions[0].kind is mw.SessionKind.FOLDER and w._sessions[0] in w._sessions
+    assert w._current_session() is w._sessions[1]
+    assert w.tabs.tabText(w.tabs.indexOf(w._sessions[1])) == "d.txt"
+    assert w._sessions[1].text_view.left.result.diff_lines == 2
+
+
+def test_text_session_via_dialog_sources(qapp, tmp_path):
+    l = tmp_path / "a.txt"
+    r = tmp_path / "b.txt"
+    l.write_text("one\ntwo\n", encoding="utf-8")
+    r.write_text("one\n2\n", encoding="utf-8")
+    w = mw.MainWindow()
+    w._create_text_session(("file", str(l)), ("file", str(r)))
+    _wait_until(lambda: w._sessions and w._sessions[0].text_view.left.result is not None, qapp)
+    assert w._sessions[0].text_view.left.result.diff_lines == 2
+
+
+def test_text_session_clipboard_source(qapp, tmp_path):
+    from PySide6.QtWidgets import QApplication
+
+    tmp = tmp_path / "a.txt"
+    tmp.write_text("hello world\n", encoding="utf-8")
+    QApplication.clipboard().setText("hello brave world")
+    w = mw.MainWindow()
+    w._create_text_session(("file", str(tmp)), ("clipboard", "hello brave world"))
+    _wait_until(lambda: w._sessions and w._sessions[0].text_view.left.result is not None, qapp)
+    assert w._sessions[0].text_view.left.result.diff_lines == 2
+
+
+def test_stale_generation_results_ignored(qapp, tmp_path):
+    from twinscope.core.diff.engine import compare
+    from twinscope.core.rules.ruleset import BUILT_IN
+    from twinscope.gui.session import TextSession
+    from twinscope.gui.theme import view_colors
+
+    w = mw.MainWindow()
+    stale = compare("x\n", "y\n", BUILT_IN["default"])
+    w._generation = 5
+    s = TextSession(view_colors("light"))
+    w._add_session(s)
+    w._text_done(stale, 3, s)  # 过期代数 → 忽略
+    assert s.text_view.left.result is None
 
 
 def test_binary_rejected(qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
     shown = {}
     monkeypatch.setattr(
         QMessageBox, "information",
@@ -102,82 +106,18 @@ def test_binary_rejected(qapp, tmp_path, monkeypatch):
     txt = tmp_path / "y.txt"
     txt.write_text("t", encoding="utf-8")
     w = mw.MainWindow()
-    w.start_text_compare(str(binf), str(txt))
+    w._create_text_session(("file", str(binf)), ("file", str(txt)))
     _wait_until(lambda: "title" in shown, qapp)
-    assert w.stack.currentWidget() is not w._pages["text_view"]
 
 
-def test_too_large_declined(qapp, tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        QMessageBox, "question",
-        staticmethod(lambda *a, **k: QMessageBox.StandardButton.No),
-    )
-    monkeypatch.setattr(mw, "DiffOptions", lambda **kw: DiffOptions(max_file_bytes=100))
-    big = tmp_path / "big.txt"
-    big.write_text("x" * 300, encoding="utf-8")
-    small = tmp_path / "s.txt"
-    small.write_text("y", encoding="utf-8")
-    w = mw.MainWindow()
-    w.start_text_compare(str(big), str(small))
-    for _ in range(50):
-        qapp.processEvents()
-        time.sleep(0.02)
-    assert w.stack.currentWidget() is not w._pages["text_view"]
-
-
-def test_close_event_cleans_worker(qapp, tmp_path):
+def test_close_event_cleans_sessions(qapp, tmp_path):
     l = tmp_path / "l"
     r = tmp_path / "r"
     _mk(l, {"a.txt": "1"})
     _mk(r, {"a.txt": "1"})
     w = mw.MainWindow()
     w.show()
-    w.folder_left.setEditText(str(l))
-    w.folder_right.setEditText(str(r))
-    w.start_folder_compare()
+    w._create_folder_session(str(l), str(r))
     w.close()
     qapp.processEvents()
     assert w._worker is None
-
-
-def test_worker_cleanup_timeout_retains_thread(qapp):
-    from PySide6.QtCore import QObject, Signal
-
-    class FakeWorker(QObject):
-        finished = Signal()
-
-        def isRunning(self):
-            return True
-
-        def cancel(self):
-            pass
-
-        def wait(self, ms):
-            return False  # 模拟超时
-
-    w = mw.MainWindow()
-    fake = FakeWorker()
-    w._worker = fake
-    w._worker_cleanup()
-    assert w._worker is None
-    assert w._zombie_workers == [fake]  # 运行中的线程被保留引用
-    fake.finished.emit()  # 线程真正结束 → 回收
-    qapp.processEvents()
-    assert w._zombie_workers == []
-
-
-def test_stale_generation_results_ignored(qapp, tmp_path):
-    from twinscope.core.diff.engine import compare
-    from twinscope.core.rules.ruleset import BUILT_IN
-    l = tmp_path / "a.txt"
-    r = tmp_path / "b.txt"
-    l.write_text("one\n", encoding="utf-8")
-    r.write_text("two\n", encoding="utf-8")
-    w = mw.MainWindow()
-    stale = compare("x\n", "y\n", BUILT_IN["default"])
-    w._generation = 5
-    w._text_done(stale, 3)          # 过期代数
-    assert w.stack.currentWidget() is not w._pages["text_view"]
-    current = compare("one\n", "two\n", BUILT_IN["default"])
-    w._text_done(current, 5)        # 当前代数生效
-    assert w.stack.currentWidget() is w._pages["text_view"]

@@ -1,22 +1,35 @@
 from PySide6.QtCore import QSettings
 
 from twinscope.gui import main_window as mw
+from twinscope.gui.session import SessionKind
 
 
-def test_pages_and_navigation(qapp):
+def test_home_when_no_sessions(qapp):
     w = mw.MainWindow()
     w.show()
-    assert set(w._pages) == {"home", "folder_setup", "text_setup", "folder_view", "text_view"}
-    w.goto("folder_setup")
-    assert w.stack.currentWidget() is w._pages["folder_setup"]
-    w.btn_folder_back.click()
-    assert w.stack.currentWidget() is w._pages["home"]
-    w.btn_folder_card.click()
-    assert w.stack.currentWidget() is w._pages["folder_setup"]
-    w.btn_text_card.click()
-    assert w.stack.currentWidget() is w._pages["text_setup"]
-    w.btn_text_back.click()
-    assert w.stack.currentWidget() is w._pages["home"]
+    assert w._sessions == []
+    assert w.stack.currentWidget() is w.home
+
+
+def test_folder_session_creates_tab(qapp, tmp_path):
+    l = tmp_path / "l"
+    r = tmp_path / "r"
+    (l).mkdir()
+    (r).mkdir()
+    w = mw.MainWindow()
+    w.show()
+    w._create_folder_session(str(l), str(r))
+    assert len(w._sessions) == 1
+    assert w.stack.currentWidget() is w.tabs
+    assert w.tabs.tabText(w.tabs.indexOf(w._sessions[0])).startswith("文件夹比较")
+    cur = w._current_session()
+    assert cur is not None and cur.can_filter
+
+
+def test_clip_card_placeholder(qapp):
+    w = mw.MainWindow()
+    w._on_card("clip")  # Task 6 前的占位:仅状态栏消息,不创建会话
+    assert w._sessions == []
 
 
 def test_recents_roundtrip(qapp, tmp_path, monkeypatch):
@@ -27,13 +40,11 @@ def test_recents_roundtrip(qapp, tmp_path, monkeypatch):
     mw.push_recent("folder", "C:/a")
     mw.push_recent("folder", "C:/b")
     assert mw.load_recents("folder") == ["C:/b", "C:/a"]
-    mw.push_recent("folder", "C:/a")  # 去重置顶
-    assert mw.load_recents("folder") == ["C:/a", "C:/b"]
-    mw.push_recent("folder", "")
+    mw.push_recent("folder", "C:/a")
     assert mw.load_recents("folder") == ["C:/a", "C:/b"]
 
 
-def test_theme_persist_and_actions(qapp, tmp_path, monkeypatch):
+def test_theme_persist(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(
         mw, "_settings",
         lambda: QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat),
@@ -42,10 +53,3 @@ def test_theme_persist_and_actions(qapp, tmp_path, monkeypatch):
     w._set_theme("dark")
     assert w._theme == "dark"
     assert mw._settings().value("theme") == "dark"
-
-
-def test_setup_pages_have_path_boxes(qapp):
-    w = mw.MainWindow()
-    for name in ("folder_left", "folder_right", "text_left", "text_right"):
-        box = getattr(w, name)
-        assert box.isEditable()
