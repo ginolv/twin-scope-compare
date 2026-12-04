@@ -68,6 +68,7 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.setCentralWidget(self.stack)
         self._pages: dict[str, QWidget] = {}
+        self._zombie_workers: list = []
 
         self._build_home()
         self._build_folder_setup()
@@ -303,11 +304,20 @@ class MainWindow(QMainWindow):
         if w.isRunning():
             w.cancel()
             if not w.wait(2000):
-                # 超时:转交 finished 信号回收,避免运行中的 QThread 被 GC 销毁
-                w.finished.connect(w.deleteLater)
+                # 超时:保留引用直至线程真正结束再回收
+                # (finished→deleteLater 连接不持有引用;运行中的 QThread 被 GC 会原生崩溃)
+                self._zombie_workers.append(w)
+                w.finished.connect(lambda ww=w: self._reap_zombie(ww))
                 self._worker = None
                 return
         self._worker = None
+
+    def _reap_zombie(self, w) -> None:
+        try:
+            self._zombie_workers.remove(w)
+        except ValueError:
+            pass
+        w.deleteLater()
 
     def start_folder_compare(self) -> None:
         l = self.folder_left.currentText().strip()

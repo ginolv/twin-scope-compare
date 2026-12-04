@@ -138,3 +138,29 @@ def test_close_event_cleans_worker(qapp, tmp_path):
     w.close()
     qapp.processEvents()
     assert w._worker is None
+
+
+def test_worker_cleanup_timeout_retains_thread(qapp):
+    from PySide6.QtCore import QObject, Signal
+
+    class FakeWorker(QObject):
+        finished = Signal()
+
+        def isRunning(self):
+            return True
+
+        def cancel(self):
+            pass
+
+        def wait(self, ms):
+            return False  # 模拟超时
+
+    w = mw.MainWindow()
+    fake = FakeWorker()
+    w._worker = fake
+    w._worker_cleanup()
+    assert w._worker is None
+    assert w._zombie_workers == [fake]  # 运行中的线程被保留引用
+    fake.finished.emit()  # 线程真正结束 → 回收
+    qapp.processEvents()
+    assert w._zombie_workers == []
