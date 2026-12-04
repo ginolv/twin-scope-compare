@@ -161,3 +161,9 @@ class CompareOptions:
     mode: CompareMode = CompareMode.BINARY
     tolerance_sec: float = 2.0
     quick_hash_bytes: int = 64 * 1024  # BINARY 模式只哈希前 64 KiB(spec §4.3)
+
+
+@dataclass(frozen=True)
+class DecodeResult:
+    text: str
+    encoding: str
