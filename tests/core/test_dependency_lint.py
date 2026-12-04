@@ -2,20 +2,28 @@ import ast
 from pathlib import Path
 
 CORE = Path(__file__).resolve().parents[2] / "src" / "twinscope" / "core"
+SRC = CORE.parent  # src/twinscope
 BANNED = ("PySide6", "PyQt5", "PyQt6")
 UPWARD = ("twinscope.app", "twinscope.gui")
 
 
 def _imports(path: Path) -> list[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"))
+    rel = path.relative_to(SRC.parent)  # 例: twinscope/core/text/linesplit.py
+    pkg = list(rel.with_suffix("").parts[:-1])  # 例: ['twinscope', 'core', 'text']
     mods: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             mods += [a.name for a in node.names]
         elif isinstance(node, ast.ImportFrom):
-            if node.level or node.module == "__future__":
-                continue  # 相对导入必属 twinscope 包内;__future__ 为编译器指令
-            mods.append(node.module or "")
+            if node.module == "__future__":
+                continue  # __future__ 为编译器指令
+            if node.level:
+                n = max(0, len(pkg) - (node.level - 1))
+                tail = node.module.split(".") if node.module else []
+                mods.append(".".join([*pkg[:n], *tail]))
+            else:
+                mods.append(node.module or "")
     return mods
 
 
@@ -54,3 +62,16 @@ def test_core_third_party_allowlist():
             if top not in allowed:
                 bad.append(f"{py.name}: {mod}")
     assert not bad, f"core 出现白名单外第三方导入: {bad}"
+
+
+def test_upward_check_sees_through_relative_imports(tmp_path):
+    """core 内 `from ..gui.x import y` 必须被 UPWARD 检查捕获(相对导入解析为绝对名)。"""
+    probe = CORE / "_lint_probe.py"
+    probe.write_text("from ..gui.main_window import MainWindow\n", encoding="utf-8")
+    try:
+        mods = _imports(probe)
+        assert "twinscope.gui.main_window" in mods
+        bad = [m for m in mods if m.startswith(UPWARD)]
+        assert bad  # UPWARD 检查能捕获
+    finally:
+        probe.unlink()
