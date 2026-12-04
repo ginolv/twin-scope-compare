@@ -96,3 +96,25 @@ class TestScanner:
         tk.cancel()
         with pytest.raises(T.CancelledError):
             FolderScanner().scan_side(str(l), BUILT_IN["default"], token=tk)
+
+    def test_unreadable_subdir_degrades(self, tmp_path, monkeypatch):
+        import os as _os
+        l = tmp_path / "l"
+        r = tmp_path / "r"
+        _mk(str(l), {"a.txt": "1", "locked/x.txt": "2"})
+        _mk(str(r), {"a.txt": "1", "locked/x.txt": "2"})
+        real = _os.scandir
+
+        def fake_scandir(path):
+            if "locked" in str(path):
+                raise PermissionError(13, "模拟不可读")
+            return real(path)
+
+        monkeypatch.setattr("twinscope.core.scan.scanner.os.scandir", fake_scandir)
+        res = FolderScanner().compare(
+            str(l), str(r), T.CompareOptions(mode=T.CompareMode.SIZE), BUILT_IN["default"]
+        )
+        by = {row.relpath: row for row in res.rows}
+        assert by["locked"].status is T.EntryStatus.ERROR
+        assert by["a.txt"].status is T.EntryStatus.SAME
+        assert res.stats.errors == 1

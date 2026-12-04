@@ -71,7 +71,15 @@ class FolderScanner:
             nonlocal count
             if token is not None:
                 token.check()
-            with os.scandir(path) as it:
+            try:
+                it = os.scandir(path)
+            except OSError as e:
+                if rel == "":
+                    raise ScanError(f"目录不可读: {root}") from e
+                # 子目录不可读:标记该目录为错误状态而非中断整体扫描(spec §7)
+                out[-1] = VfsEntry(rel, rel.rsplit("/", 1)[-1], True, size=-1)
+                return
+            with it:
                 for e in it:
                     r = f"{rel}/{e.name}" if rel else e.name
                     try:
