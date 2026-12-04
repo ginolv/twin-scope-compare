@@ -65,3 +65,16 @@ def test_get_rule_from_json(tmp_path):
     assert rs.rule_id == "my-rules"
     assert not rs.matches("x.log")
     assert rs.matches("x.txt")
+
+
+def test_default_rule_matches_nested():
+    assert BUILT_IN["default"].matches("sub/deep/file.txt")
+    assert BUILT_IN["binary"].matches("a/b/data.bin")
+
+
+def test_source_code_excludes_nested_artifacts():
+    rs = BUILT_IN["source-code"]
+    assert not rs.matches("build/cache/x.pyc")
+    assert not rs.matches("x.pyc")
+    assert rs.matches("src/x.py")
+    assert rs.matches("deep/nested/x.py")

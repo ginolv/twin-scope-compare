@@ -86,14 +86,15 @@ class RuleSet:
 
 
 BUILT_IN: dict[str, RuleSet] = {
-    "default": RuleSet(rule_id="default"),
-    "text": RuleSet(rule_id="text", ignore_whitespace=True, ignore_blank_lines=False),
+    "default": RuleSet(rule_id="default", include_globs=("**",)),
+    "text": RuleSet(rule_id="text", include_globs=("**",), ignore_whitespace=True),
     "source-code": RuleSet(
         rule_id="source-code",
+        include_globs=("**",),
         ignore_whitespace=True,
-        exclude_globs=("*.pyc", "*.pyo", "*.o", "*.obj", "*.class", "*.exe"),
+        exclude_globs=("**/*.pyc", "**/*.pyo", "**/*.o", "**/*.obj", "**/*.class", "**/*.exe"),
     ),
-    "binary": RuleSet(rule_id="binary"),
+    "binary": RuleSet(rule_id="binary", include_globs=("**",)),
 }
 
 
@@ -108,7 +109,7 @@ def get_rule(name_or_path: str) -> RuleSet:
             raise ValueError(f"规则 id 非法: {rid!r}")
         return RuleSet(
             rule_id=rid,
-            include_globs=tuple(data.get("includeGlobs", ("*",))),
+            include_globs=tuple(data.get("includeGlobs", ("**",))),
             exclude_globs=tuple(data.get("excludeGlobs", ())),
             exclude_dir_globs=tuple(data.get("excludeDirGlobs", ())),
             ignore_whitespace=bool(data.get("ignoreWhitespace", False)),
