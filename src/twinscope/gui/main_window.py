@@ -86,6 +86,7 @@ class MainWindow(QMainWindow):
         self.stack.currentChanged.connect(lambda _i: self._update_action_context())
 
         self.home.cardClicked.connect(self._on_card)
+        self.home.homeDropped.connect(self._on_home_drop)
         self._build_menus()
         self._build_toolbar()
         self.statusBar().showMessage("就绪")
@@ -126,6 +127,9 @@ class MainWindow(QMainWindow):
             view.openTextCompare.connect(lambda l, r: self._create_text_session(
                 ("file", l), ("file", r), title_hint=os.path.basename(l)
             ))
+            view._confirm_rescan = False  # 拖放重设根目录才需要确认,初始无需
+        if isinstance(view, TextSession):
+            view.set_drop_handler(lambda side, src, v=view: self._on_text_side_dropped(v, side, src))
 
     def _title_for(self, kind: SessionKind, base: str) -> str:
         n = self._title_counters.get(kind, 0) + 1
@@ -179,6 +183,28 @@ class MainWindow(QMainWindow):
             v = BlankTextView(self._colors, left_path=l, right_path=r, scratch_dir=d)
             v.title = self._title_for(SessionKind.BLANK_TEXT, "空白文本")
             self._add_session(v)
+
+    # ---- 首页拖放决策落地(Task 9:决策由 HomeWidget 发出,建会话在此执行) ----
+    def _on_home_drop(self, decision: tuple) -> None:
+        kind = decision[0]
+        if kind == "folder-session":
+            self._create_folder_session(decision[1], decision[2])
+        elif kind == "text-session":
+            self._create_text_session(("file", decision[1]), ("file", decision[2]))
+        elif kind == "setup-folder":
+            dlg = FolderSetupDialog(self)
+            dlg.combo_left.setEditText(decision[1])  # 预填被拖一侧(默认左)
+            accepted = dlg.exec() == FolderSetupDialog.DialogCode.Accepted
+            if accepted and dlg.left_path and dlg.right_path:
+                self._create_folder_session(dlg.left_path, dlg.right_path)
+        elif kind == "setup-text":
+            dlg = TextSetupDialog(self)
+            dlg.combo_left.setEditText(decision[1])
+            accepted = dlg.exec() == TextSetupDialog.DialogCode.Accepted
+            if accepted and dlg.left_path and dlg.right_path:
+                self._create_text_session(("file", dlg.left_path), ("file", dlg.right_path))
+        elif kind == "mixed":
+            self.statusBar().showMessage("文件夹与文件不能互相比较")
 
     # ---- 菜单/工具栏/主题 ----
     def _build_menus(self) -> None:
@@ -518,11 +544,28 @@ class MainWindow(QMainWindow):
 
     def _rerun_session(self, view: SessionView) -> None:
         if isinstance(view, FolderSession):
+            if getattr(view, "_confirm_rescan", False):
+                ans = QMessageBox.question(self, "重新扫描", "根目录已更改,重新扫描?")
+                view._confirm_rescan = False
+                if ans != QMessageBox.StandardButton.Yes:
+                    return
             self._start_folder_scan(view)
         elif isinstance(view, TextSession) and view.params is not None:
             self._run_text_session(view)
         elif isinstance(view, ImageSessionView) and view.params is not None:
             self._run_image_session(view)
+
+    def _on_text_side_dropped(self, session: TextSession, side: str, src: tuple) -> None:
+        """拖放换侧(Task 9):参数已由 handle_drop 更新,此处负责重载重比。"""
+        self._worker_cleanup()
+        self._generation += 1
+        gen = self._generation
+        worker = Worker(lambda token, progress: self._text_task(*session.params, token))
+        worker.done.connect(lambda res, g=gen, s=session: self._text_done(res, g, s))
+        worker.failed.connect(lambda m, g=gen, s=session: self._text_failed(m, g, s))
+        self._worker = worker
+        self.statusBar().showMessage(f"已载入拖放文件到{('右侧' if side == 'right' else '左侧')}…")
+        worker.start()
 
     def _reload_current(self, side: str) -> None:
         cur = self._current_session()

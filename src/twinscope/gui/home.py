@@ -1,6 +1,8 @@
 """大卡首页:三张卡(文件夹比较/文本比较/文件对比),支持拖放(Task 9 接管 acceptDrops)。"""
 from __future__ import annotations
 
+import os
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
@@ -11,9 +13,11 @@ CARDS = (("folder", "文件夹比较", "递归比较两个目录\n双击文件�
 
 class HomeWidget(QWidget):
     cardClicked = Signal(str)
+    homeDropped = Signal(tuple)  # 拖放决策(classify_drop 的结果),主窗口解释执行
 
     def __init__(self) -> None:
         super().__init__()
+        self.setAcceptDrops(True)
         lay = QVBoxLayout(self)
         lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title = QLabel("TwinScope 双镜比对")
@@ -57,3 +61,23 @@ class HomeWidget(QWidget):
             f.setFamily(family)
             f.setPointSize(self._title_font_size)
             t.setFont(f)
+
+    # ---- 拖放(Task 9):只做 URL→路径转换与决策,建会话由主窗口回调执行 ----
+    def dragEnterEvent(self, ev) -> None:
+        if ev.mimeData().hasUrls():
+            ev.acceptProposedAction()
+
+    def dropEvent(self, ev) -> None:
+        from .drops import classify_drop
+
+        # 规格要求按前 2 个 URL 判定(多拖只取前两个);
+        # toLocalFile 返回 URL 风格分隔符,normpath 归一为平台原生路径;
+        # 非本地 URL(如 http)无本地路径 → 忽略
+        paths = [
+            os.path.normpath(lf)
+            for lf in (u.toLocalFile() for u in ev.mimeData().urls()[:2])
+            if lf
+        ]
+        decision = classify_drop(paths)
+        self.homeDropped.emit(decision)
+        ev.acceptProposedAction()

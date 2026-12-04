@@ -1,6 +1,7 @@
 """会话抽象:SessionKind/SessionView 基类与文件夹、文本两种具体会话容器(一期规格 §3)。"""
 from __future__ import annotations
 
+import os
 from enum import Enum
 
 from PySide6.QtCore import Signal
@@ -59,6 +60,9 @@ class FolderSession(SessionView):
         # 重扫参数(Task 2 主窗口填充)
         self.left_root = ""
         self.right_root = ""
+        # 拖放重设根目录 → 下次 rerun 前需主窗口确认(Task 9)
+        self._confirm_rescan = False
+        self.setAcceptDrops(True)
         self.folder_view.open_text_compare.connect(self.openTextCompare)
 
     @property
@@ -77,6 +81,36 @@ class FolderSession(SessionView):
         """重扫目录(忽略 side);先捕获展开/选中状态,新结果到达后恢复。"""
         self.folder_view.begin_state_capture()
         self.rerunRequested.emit()
+
+    # ---- 拖放(Task 9):拖入文件夹 → 重设该半区根目录;文件 → 不支持 ----
+    def handle_drop(self, path: str, side: str) -> str:
+        if not os.path.isdir(path):
+            return "hint-folder-only"
+        if side == "left":
+            self.left_root = path
+        else:
+            self.right_root = path
+        self._confirm_rescan = True  # 重设根目录 → 主窗口确认后重扫(确认在主窗口钩子)
+        self.rerunRequested.emit()
+        return "ok-folder"
+
+    def dragEnterEvent(self, ev) -> None:
+        if ev.mimeData().hasUrls():
+            ev.acceptProposedAction()
+
+    def dropEvent(self, ev) -> None:
+        from .drops import side_at_x
+
+        # toLocalFile 返回 URL 风格分隔符,normpath 归一为平台原生路径;非本地 URL 忽略
+        paths = [os.path.normpath(lf) for lf in (u.toLocalFile() for u in ev.mimeData().urls()) if lf]
+        if not paths:
+            return
+        result = self.handle_drop(paths[0], side_at_x(self.width(), ev.position().toPoint().x()))
+        if result == "ok-folder":
+            self.statusMessage.emit("已重设根目录,正在重新扫描…")
+        elif result == "hint-folder-only":
+            self.statusMessage.emit("此处仅支持拖入文件夹")
+        ev.acceptProposedAction()
 
 
 class TextSession(SessionView):
@@ -99,6 +133,9 @@ class TextSession(SessionView):
         self.text_view.status_message.connect(self.statusMessage)
         # 载入参数:src = ("file", path) | ("clipboard", 建会话时捕获的文本);供重载(rerun/reload)
         self.params: tuple | None = None
+        # 拖放接线钩子(Task 9):handle_drop 改参数后由主窗口负责重载
+        self._drop_handler = None
+        self.setAcceptDrops(True)
 
     def set_result(self, result) -> None:
         self.text_view.set_result(result)
@@ -111,3 +148,36 @@ class TextSession(SessionView):
 
     def set_font(self, family: str, size: int) -> None:
         self.text_view.set_font(family, size)
+
+    # ---- 拖放(Task 9):拖入文件 → 该半区换源并由主窗口重载;文件夹 → 不支持 ----
+    def set_drop_handler(self, handler) -> None:
+        """主窗口注入:handle_drop 改参数后由主窗口负责重载。"""
+        self._drop_handler = handler
+
+    def handle_drop(self, path: str, side: str) -> str:
+        if not os.path.isfile(path):
+            return "hint-folder-only"
+        src = ("file", path)
+        l_src, r_src, opt = self.params
+        self.params = (src if side == "left" else l_src, src if side == "right" else r_src, opt)
+        if self._drop_handler is not None:
+            self._drop_handler(side, src)
+        return "ok-text"
+
+    def dragEnterEvent(self, ev) -> None:
+        if ev.mimeData().hasUrls():
+            ev.acceptProposedAction()
+
+    def dropEvent(self, ev) -> None:
+        from .drops import side_at_x
+
+        # toLocalFile 返回 URL 风格分隔符,normpath 归一为平台原生路径;非本地 URL 忽略
+        paths = [os.path.normpath(lf) for lf in (u.toLocalFile() for u in ev.mimeData().urls()) if lf]
+        if not paths:
+            return
+        result = self.handle_drop(paths[0], side_at_x(self.width(), ev.position().toPoint().x()))
+        if result == "ok-text":
+            pass  # 状态提示由主窗口 _on_text_side_dropped 发出(「已载入拖放文件到…」)
+        elif result == "hint-folder-only":
+            self.statusMessage.emit("此处仅支持拖入文件")
+        ev.acceptProposedAction()
