@@ -83,6 +83,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.home)
         self.stack.addWidget(self.tabs)
         self.setCentralWidget(self.stack)
+        self.stack.currentChanged.connect(lambda _i: self._update_action_context())
 
         self.home.cardClicked.connect(self._on_card)
         self._build_menus()
@@ -93,6 +94,8 @@ class MainWindow(QMainWindow):
 
     # ---- 会话管理 ----
     def _current_session(self) -> SessionView | None:
+        if self.stack.currentWidget() is not self.tabs:
+            return None  # 首页可见 → 无当前会话(上下文动作随之禁用)
         w = self.tabs.currentWidget()
         return w if isinstance(w, SessionView) else None
 
@@ -133,11 +136,13 @@ class MainWindow(QMainWindow):
         self.act_compare.setEnabled(cur is not None)
         self.act_prev_diff.setEnabled(bool(cur and cur.can_diff_nav))
         self.act_next_diff.setEnabled(bool(cur and cur.can_diff_nav))
-        for act in getattr(self, "_filter_actions", []):
-            act.setEnabled(bool(cur and cur.can_filter))
-        if cur is None or not cur.can_filter:
-            for act in getattr(self, "_filter_actions", []):
-                act.setChecked(True)
+        is_folder = bool(cur and cur.can_filter)
+        # 程序化同步期间阻断 toggled:避免回写 _apply_filter_menu 造成多余重过滤
+        for i, act in enumerate(self._filter_actions):
+            act.blockSignals(True)
+            act.setEnabled(is_folder)
+            act.setChecked(cur.filter_state[i] if is_folder else True)
+            act.blockSignals(False)
 
     # ---- 新建会话入口 ----
     def _on_card(self, key: str) -> None:
@@ -206,6 +211,22 @@ class MainWindow(QMainWindow):
             self._theme_actions[name] = act
             m_theme.addAction(act)
 
+        m_filter = m_view.addMenu("过滤")
+        self._filter_actions: list[QAction] = []
+        for label, name in (
+            ("相同", "act_f_same"),
+            ("差异", "act_f_diff"),
+            ("仅左侧", "act_f_left"),
+            ("仅右侧", "act_f_right"),
+        ):
+            act = QAction(label, self)
+            act.setCheckable(True)
+            act.setChecked(True)
+            act.toggled.connect(lambda _=False: self._apply_filter_menu())
+            setattr(self, name, act)
+            self._filter_actions.append(act)
+            m_filter.addAction(act)
+
     def _build_toolbar(self) -> None:
         tb = self.addToolBar("主工具栏")
         tb.setMovable(False)
@@ -227,8 +248,11 @@ class MainWindow(QMainWindow):
         if cur is not None:
             cur.rerunRequested.emit()
 
-    def _update_folder_filter(self) -> None:
-        pass  # Task 7 以视图菜单过滤取代(过滤状态移入 FolderSession)
+    def _apply_filter_menu(self) -> None:
+        cur = self._current_session()
+        if isinstance(cur, FolderSession):
+            same, diff, lo, ro = (a.isChecked() for a in self._filter_actions)
+            cur.filter_state = (same, diff, lo, ro)
 
     def _next_diff(self) -> None:
         cur = self._current_session()
