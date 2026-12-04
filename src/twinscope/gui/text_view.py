@@ -267,6 +267,7 @@ class TextCompareView(QWidget):
         lay.addWidget(self.right, 1)
         self._syncing = False
         self._hunk_pos = -1
+        self._jumped = False
         self.left._sibling = self.right
         self.right._sibling = self.left
         self.left.verticalScrollBar().valueChanged.connect(self._sync_from_left)
@@ -288,6 +289,7 @@ class TextCompareView(QWidget):
 
     def set_result(self, result: TextDiffResult | None) -> None:
         self._hunk_pos = -1
+        self._jumped = False
         self.left.set_result(result)
         self.right.set_result(result)
         self.gutter.set_result(result)
@@ -316,6 +318,16 @@ class TextCompareView(QWidget):
 
     def _update_gutter_viewport(self) -> None:
         self.gutter.set_viewport(self.left.first_row, self.left.visible_rows())
+        if not self._jumped:
+            return
+        first = self.left.first_row
+        pos = -1
+        for i, rr in enumerate(self.left._hunk_rows):
+            if rr <= first:
+                pos = i
+            else:
+                break
+        self._hunk_pos = pos
 
     def _scroll_both(self, row: int) -> None:
         self.left.scroll_centered(row)
@@ -325,6 +337,7 @@ class TextCompareView(QWidget):
         rows = self.left._hunk_rows
         if row in rows:
             self._hunk_pos = rows.index(row)
+            self._jumped = True
         self._scroll_both(row)
 
     def jump_diff(self, direction: int) -> int | None:
@@ -341,6 +354,7 @@ class TextCompareView(QWidget):
             self.status_message.emit("没有更多差异块")
             return None
         self._hunk_pos = pos
+        self._jumped = True
         target = rows[pos]
         # 精确落点:diff 导航要求 first_row == 目标行(brief 测试锚定该语义);
         # _scroll_both 的 1/3 偏移居中会把小行号滚动到 0,与测试矛盾,故此处不用。

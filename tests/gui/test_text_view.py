@@ -111,3 +111,40 @@ def test_set_result_resets_scroll(qapp):
     v.left.scroll_to_row(2)
     v.set_result(res)
     assert v.left.first_row == 0
+
+
+def _wide_result():
+    left = "\n".join(f"a{i}" for i in range(100)) + "\n"
+    right = left.replace("a30", "b30").replace("a70", "b70")
+    return compare(left, right, BUILT_IN["default"])
+
+
+def test_first_jump_goes_to_first_diff(qapp):
+    v = _view()
+    v.show()
+    res = _wide_result()
+    v.set_result(res)
+    assert v.left._hunk_rows == [30, 70]
+    assert v.jump_diff(1) == 30          # 首次 F7:第一个差异
+
+
+def test_jump_resyncs_on_manual_scroll(qapp):
+    v = _view()
+    v.show()
+    v.set_result(_wide_result())
+    assert v.jump_diff(1) == 30          # 建立游标
+    v.left.scroll_to_row(50)
+    qapp.processEvents()
+    assert v.jump_diff(1) == 70          # 滚动后从 50 向后 → 70(旧缺陷:返回 30)
+
+
+def test_no_false_exhaust_after_manual_scroll(qapp):
+    v = _view()
+    v.show()
+    v.set_result(_wide_result())
+    assert v.jump_diff(1) == 30
+    assert v.jump_diff(1) == 70
+    v.left.scroll_to_row(40)
+    qapp.processEvents()
+    assert v.jump_diff(1) == 70          # 旧缺陷:None(假耗尽)
+    assert v.jump_diff(1) is None        # 真耗尽
