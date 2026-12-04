@@ -73,6 +73,11 @@ class FolderSession(SessionView):
     def set_result(self, result) -> None:
         self.folder_view.set_result(result)
 
+    def reload(self, side: str = "both") -> None:
+        """重扫目录(忽略 side);先捕获展开/选中状态,新结果到达后恢复。"""
+        self.folder_view.begin_state_capture()
+        self.rerunRequested.emit()
+
 
 class TextSession(SessionView):
     """文本/文件对比会话:持有 TextCompareView 与载入参数(供重载)。"""

@@ -5,7 +5,13 @@ import os
 import time
 from dataclasses import dataclass, field
 
-from PySide6.QtCore import QAbstractItemModel, QModelIndex, Qt, Signal
+from PySide6.QtCore import (
+    QAbstractItemModel,
+    QItemSelectionModel,
+    QModelIndex,
+    Qt,
+    Signal,
+)
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QTreeView
 
@@ -196,10 +202,67 @@ class FolderView(QTreeView):
         self.setExpandsOnDoubleClick(False)
         self.setRootIsDecorated(True)
         self.doubleClicked.connect(self._on_double)
+        # 按需重载(Task 8):待恢复的展开/选中快照,在下次 set_result 后消费
+        self._pending_restore: tuple[set[str], list[str], str | None] | None = None
+
+    def begin_state_capture(self) -> None:
+        """捕获当前展开/选中状态;下一次 set_result 后恢复(供 reload)。"""
+        self._pending_restore = self._capture_state()
+
+    def _capture_state(self) -> tuple[set[str], list[str], str | None]:
+        expanded: set[str] = set()
+        for rel, node in self._model.nodes.items():
+            if node.row is None or not node.row.is_dir:
+                continue
+            idx = self._model.index_of_relpath(rel)
+            if idx.isValid() and self.isExpanded(idx):
+                expanded.add(rel)
+        selected = [
+            i.internalPointer().row.relpath
+            for i in self.selectionModel().selectedRows()
+            if i.isValid() and i.internalPointer() is not None
+        ]
+        cur = self.currentIndex()
+        current = (
+            cur.internalPointer().row.relpath
+            if cur.isValid() and cur.internalPointer() is not None
+            else None
+        )
+        return expanded, selected, current
+
+    def _restore_state(self, state: tuple[set[str], list[str], str | None]) -> None:
+        expanded, selected, current = state
+        # set_result 已 expandAll:折叠回此前折叠的目录(新增目录保持展开)
+        for rel, node in self._model.nodes.items():
+            if node.row is None or not node.row.is_dir:
+                continue
+            idx = self._model.index_of_relpath(rel)
+            if not idx.isValid():
+                continue  # 被过滤隐藏的目录无从展开/折叠,跳过
+            if rel in expanded:
+                self.expand(idx)
+            else:
+                self.collapse(idx)
+        flags = (
+            QItemSelectionModel.SelectionFlag.Select
+            | QItemSelectionModel.SelectionFlag.Rows
+        )
+        sel_model = self.selectionModel()
+        for rel in selected:  # 仅恢复仍存在(且可见)的行
+            idx = self._model.index_of_relpath(rel)
+            if idx.isValid():
+                sel_model.select(idx, flags)
+        if current is not None:
+            idx = self._model.index_of_relpath(current)
+            if idx.isValid():
+                self.setCurrentIndex(idx)
 
     def set_result(self, result: FolderDiffResult) -> None:
         self._model.set_result(result)
         self.expandAll()
+        pending, self._pending_restore = self._pending_restore, None
+        if pending is not None:
+            self._restore_state(pending)
 
     def set_filter(self, same: bool, different: bool, left_only: bool, right_only: bool) -> None:
         self._model.set_filter(same, different, left_only, right_only)

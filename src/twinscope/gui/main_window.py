@@ -91,6 +91,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("就绪")
         self._set_theme(self._theme, save=False)
         self._update_action_context()
+        self._install_shortcuts()
 
     # ---- 会话管理 ----
     def _current_session(self) -> SessionView | None:
@@ -136,6 +137,7 @@ class MainWindow(QMainWindow):
         self.act_compare.setEnabled(cur is not None)
         self.act_prev_diff.setEnabled(bool(cur and cur.can_diff_nav))
         self.act_next_diff.setEnabled(bool(cur and cur.can_diff_nav))
+        self.act_reload.setEnabled(bool(cur and cur.can_reload))
         is_folder = bool(cur and cur.can_filter)
         # 程序化同步期间阻断 toggled:避免回写 _apply_filter_menu 造成多余重过滤
         for i, act in enumerate(self._filter_actions):
@@ -211,6 +213,17 @@ class MainWindow(QMainWindow):
             self._theme_actions[name] = act
             m_theme.addAction(act)
 
+        act_reload_view = QAction("重新加载", self)
+        act_reload_view.triggered.connect(lambda: self._reload_current("both"))
+        m_view.addAction(act_reload_view)
+        m_reload_side = m_view.addMenu("重新加载单侧")
+        act_rl = QAction("左侧", self)
+        act_rl.triggered.connect(lambda: self._reload_current("left"))
+        act_rr = QAction("右侧", self)
+        act_rr.triggered.connect(lambda: self._reload_current("right"))
+        m_reload_side.addAction(act_rl)
+        m_reload_side.addAction(act_rr)
+
         m_filter = m_view.addMenu("过滤")
         self._filter_actions: list[QAction] = []
         for label, name in (
@@ -242,6 +255,9 @@ class MainWindow(QMainWindow):
         self.act_next_diff.triggered.connect(self._next_diff)
         tb.addAction(self.act_prev_diff)
         tb.addAction(self.act_next_diff)
+        self.act_reload = QAction("重新加载", self)
+        self.act_reload.triggered.connect(lambda: self._reload_current("both"))
+        tb.addAction(self.act_reload)
 
     def _run_current_compare(self) -> None:
         cur = self._current_session()
@@ -507,6 +523,43 @@ class MainWindow(QMainWindow):
             self._run_text_session(view)
         elif isinstance(view, ImageSessionView) and view.params is not None:
             self._run_image_session(view)
+
+    def _reload_current(self, side: str) -> None:
+        cur = self._current_session()
+        if cur is None or not cur.can_reload:
+            return
+        if isinstance(cur, FolderSession):
+            cur.reload(side)  # 重扫并恢复展开/选中状态(文件夹忽略 side)
+            return
+        if isinstance(cur, ImageSessionView):
+            self._run_image_session(cur)  # 图片会话仅整对重载(重新解码两侧)
+            return
+        # 文本类会话:按参数重读指定侧(剪贴板侧重取当前剪贴板)
+        if not isinstance(cur, TextSession) or cur.params is None:
+            return
+        l_src, r_src, opt = cur.params
+        if side == "left":
+            l_src = self._reread_source(l_src)
+        elif side == "right":
+            r_src = self._reread_source(r_src)
+        else:
+            l_src = self._reread_source(l_src)
+            r_src = self._reread_source(r_src)
+        cur.params = (l_src, r_src, opt)
+        cur.rerunRequested.emit()
+
+    @staticmethod
+    def _reread_source(src: tuple) -> tuple:
+        if src[0] == "clipboard":
+            return ("clipboard", QApplication.clipboard().text())
+        return src  # 文件侧重跑时经 loader 自然重读
+
+    def _install_shortcuts(self) -> None:
+        from PySide6.QtGui import QKeySequence, QShortcut
+
+        QShortcut(QKeySequence("F5"), self, lambda: self._reload_current("both"))
+        QShortcut(QKeySequence("Shift+F5"), self, lambda: self._reload_current("left"))
+        QShortcut(QKeySequence("Ctrl+F5"), self, lambda: self._reload_current("right"))
 
     def _show_error(self, title: str, msg: str) -> None:
         QMessageBox.critical(self, title, msg)
