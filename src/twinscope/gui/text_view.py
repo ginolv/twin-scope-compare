@@ -25,6 +25,7 @@ class DiffTextView(QAbstractScrollArea):
         self._metrics = QFontMetricsF(self._font)
         self._lh = max(1, int(self._metrics.height()))
         self._sel: tuple[int, int] | None = None
+        self._sibling: "DiffTextView | None" = None
         self._inline = InlineSpanCache()
         self._hunk_rows: list[int] = []
         self.verticalScrollBar().setSingleStep(1)
@@ -47,6 +48,7 @@ class DiffTextView(QAbstractScrollArea):
                 if rr >= 0:
                     self._hunk_rows.append(rr)
         self.verticalScrollBar().setRange(0, max(0, (result.total_rows if result else 0) - 1))
+        self.verticalScrollBar().setValue(0)  # 新比较回到顶部
         self.horizontalScrollBar().setRange(0, 0)
         self.viewport().update()
 
@@ -102,6 +104,9 @@ class DiffTextView(QAbstractScrollArea):
     def select_rows(self, a: int, b: int) -> None:
         self._sel = (a, b)
         self.viewport().update()
+        if self._sibling is not None:
+            self._sibling._sel = None
+            self._sibling.viewport().update()
 
     def selection(self) -> tuple[int, int] | None:
         if self._sel is None:
@@ -168,8 +173,7 @@ class DiffTextView(QAbstractScrollArea):
     def mousePressEvent(self, ev) -> None:  # noqa: N802
         if ev.button() == Qt.MouseButton.LeftButton:
             row = self._row_at_y(ev.position().toPoint().y())
-            self._sel = (row, row)
-            self.viewport().update()
+            self.select_rows(row, row)
 
     def mouseMoveEvent(self, ev) -> None:  # noqa: N802
         if self._sel is not None and ev.buttons() & Qt.MouseButton.LeftButton:
@@ -262,11 +266,14 @@ class TextCompareView(QWidget):
         lay.addWidget(self.gutter)
         lay.addWidget(self.right, 1)
         self._syncing = False
+        self._hunk_pos = -1
+        self.left._sibling = self.right
+        self.right._sibling = self.left
         self.left.verticalScrollBar().valueChanged.connect(self._sync_from_left)
         self.right.verticalScrollBar().valueChanged.connect(self._sync_from_right)
         self.left.jump_requested.connect(self.jump_diff)
         self.right.jump_requested.connect(self.jump_diff)
-        self.gutter.jump_to.connect(self._scroll_both)
+        self.gutter.jump_to.connect(self._on_gutter_jump)
 
     def set_colors(self, colors: ViewColors) -> None:
         self._colors = colors
@@ -280,6 +287,7 @@ class TextCompareView(QWidget):
         self.gutter.set_line_height(self.left.line_height)
 
     def set_result(self, result: TextDiffResult | None) -> None:
+        self._hunk_pos = -1
         self.left.set_result(result)
         self.right.set_result(result)
         self.gutter.set_result(result)
@@ -290,17 +298,21 @@ class TextCompareView(QWidget):
         if self._syncing:
             return
         self._syncing = True
-        self.right.verticalScrollBar().setValue(v)
-        self._update_gutter_viewport()
-        self._syncing = False
+        try:
+            self.right.verticalScrollBar().setValue(v)
+            self._update_gutter_viewport()
+        finally:
+            self._syncing = False
 
     def _sync_from_right(self, v: int) -> None:
         if self._syncing:
             return
         self._syncing = True
-        self.left.verticalScrollBar().setValue(v)
-        self._update_gutter_viewport()
-        self._syncing = False
+        try:
+            self.left.verticalScrollBar().setValue(v)
+            self._update_gutter_viewport()
+        finally:
+            self._syncing = False
 
     def _update_gutter_viewport(self) -> None:
         self.gutter.set_viewport(self.left.first_row, self.left.visible_rows())
@@ -309,22 +321,33 @@ class TextCompareView(QWidget):
         self.left.scroll_centered(row)
         self.right.scroll_centered(row)
 
+    def _on_gutter_jump(self, row: int) -> None:
+        rows = self.left._hunk_rows
+        if row in rows:
+            self._hunk_pos = rows.index(row)
+        self._scroll_both(row)
+
     def jump_diff(self, direction: int) -> int | None:
         res = self.left.result
         if res is None:
             return None
-        cur = self.left.first_row
-        view = self.left
-        target = view.next_diff_row(cur) if direction > 0 else view.prev_diff_row(cur)
-        if target is None:
+        rows = self.left._hunk_rows
+        n = len(rows)
+        if n == 0:
             self.status_message.emit("没有更多差异块")
             return None
+        pos = self._hunk_pos + direction
+        if pos < 0 or pos >= n:
+            self.status_message.emit("没有更多差异块")
+            return None
+        self._hunk_pos = pos
+        target = rows[pos]
         # 精确落点:diff 导航要求 first_row == 目标行(brief 测试锚定该语义);
         # _scroll_both 的 1/3 偏移居中会把小行号滚动到 0,与测试矛盾,故此处不用。
         self.left.scroll_to_row(target)
         self.right.scroll_to_row(target)
-        idx = self.left._hunk_rows.index(target) + 1
-        self.status_message.emit(f"差异 {idx}/{len(res.hunks)}")
+        self._update_gutter_viewport()
+        self.status_message.emit(f"差异 {pos + 1}/{n}")
         return target
 
     def copy_selection(self) -> str:

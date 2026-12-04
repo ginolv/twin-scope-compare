@@ -82,3 +82,32 @@ def test_gutter_hit_band(qapp):
     row0 = res.row_for_hunk(0)
     assert g._hit_band(row0 * 14 + 2) == row0
     assert g._hit_band((res.total_rows - 1) * 14 + 2) is None
+
+
+def test_copy_prefers_active_side(qapp):
+    v = _view()
+    v.show()
+    v.set_result(_two_hunk_result())
+    v.left.select_rows(0, 0)
+    v.right.select_rows(1, 1)
+    assert v.copy_selection() == "1"
+
+
+def test_jump_top_hunk_reachable(qapp):
+    v = _view()
+    v.show()
+    res = compare("a\n", "b\na\n", BUILT_IN["default"])
+    v.set_result(res)
+    assert res.row_for_hunk(0) == 0
+    assert v.jump_diff(1) == 0          # 顶部 hunk 可达(旧实现返回 None)
+    assert v.jump_diff(1) is None
+
+
+def test_set_result_resets_scroll(qapp):
+    v = _view()
+    v.show()
+    res = _two_hunk_result()
+    v.set_result(res)
+    v.left.scroll_to_row(2)
+    v.set_result(res)
+    assert v.left.first_row == 0
