@@ -123,3 +123,18 @@ def test_too_large_declined(qapp, tmp_path, monkeypatch):
         qapp.processEvents()
         time.sleep(0.02)
     assert w.stack.currentWidget() is not w._pages["text_view"]
+
+
+def test_close_event_cleans_worker(qapp, tmp_path):
+    l = tmp_path / "l"
+    r = tmp_path / "r"
+    _mk(l, {"a.txt": "1"})
+    _mk(r, {"a.txt": "1"})
+    w = mw.MainWindow()
+    w.show()
+    w.folder_left.setEditText(str(l))
+    w.folder_right.setEditText(str(r))
+    w.start_folder_compare()
+    w.close()
+    qapp.processEvents()
+    assert w._worker is None

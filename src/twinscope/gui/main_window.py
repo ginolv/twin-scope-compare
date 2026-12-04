@@ -298,9 +298,15 @@ class MainWindow(QMainWindow):
     # ---- 比较编排(spec §6) ----
     def _worker_cleanup(self) -> None:
         w = getattr(self, "_worker", None)
-        if w is not None and w.isRunning():
+        if w is None:
+            return
+        if w.isRunning():
             w.cancel()
-            w.wait(2000)
+            if not w.wait(2000):
+                # 超时:转交 finished 信号回收,避免运行中的 QThread 被 GC 销毁
+                w.finished.connect(w.deleteLater)
+                self._worker = None
+                return
         self._worker = None
 
     def start_folder_compare(self) -> None:
@@ -400,6 +406,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(title)
 
     def closeEvent(self, ev) -> None:  # noqa: N802
+        self._worker_cleanup()
         _settings().setValue("geometry", self.saveGeometry())
         _settings().setValue("theme", self._theme)
         super().closeEvent(ev)
