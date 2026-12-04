@@ -64,6 +64,7 @@ def test_ignore_blank_lines_filters_hunks():
         T.RowMapping(1, None, -1),  # 被忽略的空行 → 左侧填充
         T.RowMapping(2, 1, -1),
     ]
+    assert r2.diff_lines == 0  # 被忽略的空行差异不计入统计
 
 
 def test_cutoff_fallback_single_hunk():

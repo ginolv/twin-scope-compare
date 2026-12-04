@@ -154,7 +154,7 @@ def compare(
         1 for m in mapping
         if m.left is not None and m.right is not None and m.hunk == -1
     )
-    diff = sum((h.a_end - h.a_start) + (h.b_end - h.b_start) for h in hunks)
+    diff = sum((h.a_end - h.a_start) + (h.b_end - h.b_start) for h in kept)
     return TextDiffResult(
         left_lines=la, right_lines=rb, hunks=kept, mapping=mapping,
         identical=False, same_lines=same, diff_lines=diff,
