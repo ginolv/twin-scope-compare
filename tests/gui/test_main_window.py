@@ -6,7 +6,7 @@ from twinscope.gui import main_window as mw
 def test_pages_and_navigation(qapp):
     w = mw.MainWindow()
     w.show()
-    assert set(w._pages) == {"home", "folder_setup", "text_setup"}
+    assert set(w._pages) == {"home", "folder_setup", "text_setup", "folder_view", "text_view"}
     w.goto("folder_setup")
     assert w.stack.currentWidget() is w._pages["folder_setup"]
     w.btn_folder_back.click()
