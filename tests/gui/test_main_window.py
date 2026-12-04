@@ -1,7 +1,6 @@
 from PySide6.QtCore import QSettings
 
 from twinscope.gui import main_window as mw
-from twinscope.gui.session import SessionKind
 
 
 def test_home_when_no_sessions(qapp):
@@ -26,9 +25,16 @@ def test_folder_session_creates_tab(qapp, tmp_path):
     assert cur is not None and cur.can_filter
 
 
-def test_clip_card_placeholder(qapp):
+def test_clip_card_cancel_creates_no_session(qapp, monkeypatch):
+    from PySide6.QtWidgets import QDialog
+
+    from twinscope.gui.setup_dialogs import ClipSetupDialog
+
+    monkeypatch.setattr(
+        ClipSetupDialog, "exec", lambda self, *a, **k: QDialog.DialogCode.Rejected
+    )
     w = mw.MainWindow()
-    w._on_card("clip")  # Task 6 前的占位:仅状态栏消息,不创建会话
+    w._on_card("clip")  # Task 6 起:模态 setup;取消 → 不创建会话
     assert w._sessions == []
 
 

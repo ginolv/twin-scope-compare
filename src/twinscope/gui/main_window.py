@@ -150,8 +150,21 @@ class MainWindow(QMainWindow):
             if dlg.exec() == TextSetupDialog.DialogCode.Accepted:
                 self._create_text_session(("file", dlg.left_path), ("file", dlg.right_path))
         elif key == "clip":
-            # Task 6 接管:文件对比 setup 对话框
-            self.statusBar().showMessage("文件对比将在后续版本提供")
+            from .setup_dialogs import ClipSetupDialog
+
+            dlg = ClipSetupDialog(self)
+            if dlg.exec() == ClipSetupDialog.DialogCode.Accepted:
+                l_src, r_src = dlg.sources()
+                # 剪贴板文本在主线程读定并捕获进参数(worker 不触碰 QClipboard)
+                clip_text = QApplication.clipboard().text()  # 单次快照,两侧一致
+                if l_src[0] == "clipboard":
+                    l_src = ("clipboard", clip_text)
+                if r_src[0] == "clipboard":
+                    r_src = ("clipboard", clip_text)
+                if any(s[0] == "clipboard" and not s[1] for s in (l_src, r_src)):
+                    self.statusBar().showMessage("剪贴板为空,无法比较")
+                    return
+                self._create_text_session(l_src, r_src, kind=SessionKind.FILE_CLIP)
         elif key == "image":
             self._prompt_image_paths()
         elif key == "blank":

@@ -92,7 +92,7 @@ class TextSession(SessionView):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.text_view)
         self.text_view.status_message.connect(self.statusMessage)
-        # 载入参数:src = ("file", path) | ("clipboard", None);供重载(rerun/reload)
+        # 载入参数:src = ("file", path) | ("clipboard", 建会话时捕获的文本);供重载(rerun/reload)
         self.params: tuple | None = None
 
     def set_result(self, result) -> None:
