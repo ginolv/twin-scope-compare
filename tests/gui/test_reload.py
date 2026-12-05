@@ -75,6 +75,39 @@ def test_clipboard_side_reload_rereads_clipboard(qapp, tmp_path):
     assert ev.left_edit.toPlainText() == "from file\n"  # 文件侧只读预填不变
 
 
+def test_editor_reload_single_side_only_touches_that_side(qapp, tmp_path):
+    """10A:Shift+F5/Ctrl+F5 单侧语义在编辑器视图保持(只动被重载的一侧)。"""
+    from PySide6.QtWidgets import QApplication
+
+    f = tmp_path / "a.txt"
+    f.write_text("v1\n", encoding="utf-8")
+    QApplication.clipboard().setText("c1")
+    w = mw.MainWindow()
+    w._create_text_session(SideSource.file(str(f)), SideSource.clipboard("c1"))
+    ev = w._sessions[0].editor_view
+    ev.right_edit.setPlainText("user edit")  # 该侧编辑不应被左侧重载波及
+    f.write_text("v1\nv2\n", encoding="utf-8")
+    w._reload_current("left")  # Shift+F5
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        qapp.processEvents()
+        if ev.left_edit.toPlainText() == "v1\nv2\n":
+            break
+        time.sleep(0.02)
+    assert ev.left_edit.toPlainText() == "v1\nv2\n"  # 文件侧重读
+    assert ev.right_edit.toPlainText() == "user edit"  # 另一侧不受影响
+    QApplication.clipboard().setText("c2")
+    w._reload_current("right")  # Ctrl+F5
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        qapp.processEvents()
+        if ev.right_edit.toPlainText() == "c2":
+            break
+        time.sleep(0.02)
+    assert ev.right_edit.toPlainText() == "c2"  # 剪贴板侧重取替换(编辑丢失 = 重置)
+    assert ev.left_edit.toPlainText() == "v1\nv2\n"
+
+
 def test_folder_session_reload_rescans(qapp, tmp_path):
     l = tmp_path / "l"
     r = tmp_path / "r"

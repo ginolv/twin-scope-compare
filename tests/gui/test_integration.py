@@ -52,6 +52,8 @@ def test_drill_down_opens_new_tab_and_keeps_folder_tab(qapp, tmp_path):
     # 核心:文件夹会话保留,新文本 tab 成为当前
     assert w._sessions[0].kind is mw.SessionKind.FOLDER and w._sessions[0] in w._sessions
     assert w._current_session() is w._sessions[1]
+    assert w._sessions[1].kind is SessionKind.TEXT  # 下钻 = 文件比较会话(10A)
+    assert w._sessions[1].text_view is not None  # 双真实文件 → 富视图
     assert w.tabs.tabText(w.tabs.indexOf(w._sessions[1])) == "d.txt"
     assert w._sessions[1].text_view.left.result.diff_lines == 2
 
