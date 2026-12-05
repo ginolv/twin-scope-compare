@@ -38,6 +38,7 @@ from .session import (
     TableSession,
     TextCompareSession,
     TripleSession,
+    dominant_eol,
     is_rich_route,
 )
 from .setup_dialogs import (
@@ -871,17 +872,19 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _text_task(l_src: SideSource, r_src: SideSource, opt: DiffOptions, rules, token) -> tuple:
-        """比较并随结果携带两侧原文与编码(Task 3 契约扩展:编辑态文本缓存/Task 4 保存)。"""
+        """比较并随结果携带两侧原文/编码/主流换行(Task 3 契约扩展;终审 I1 加 EOL)。"""
         lt = load_text_side(l_src.value, opt, token) if l_src.kind == "file" else (l_src.value or "", "clipboard")
         rt = load_text_side(r_src.value, opt, token) if r_src.kind == "file" else (r_src.value or "", "clipboard")
-        return compare(lt[0], rt[0], rules, opt, token), lt[0], rt[0], lt[1], rt[1]
+        return (compare(lt[0], rt[0], rules, opt, token), lt[0], rt[0], lt[1], rt[1],
+                dominant_eol(lt[0]), dominant_eol(rt[0]))
 
     def _text_done(self, payload, gen: int, session: TextCompareSession) -> None:
         if gen != self._generation or session not in self._sessions:
             return
-        result, l_text, r_text, l_enc, r_enc = payload
+        result, l_text, r_text, l_enc, r_enc, l_eol, r_eol = payload
         session._text_cache = {"left": l_text, "right": r_text}  # 编辑态原文缓存(Task 3)
         session._encodings = {"left": l_enc, "right": r_enc}  # Task 4 另存为用
+        session._eols = {"left": l_eol, "right": r_eol}  # 终审 I1:保存按主流样式还原
         session.set_result(result)
         # 折叠相同段(Task 5):按当前选项阈值应用(≥阈值段收拢,导航自动展开)
         session.apply_fold(int(load_options().get("appearance/fold_threshold", 3)))
@@ -1135,6 +1138,12 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(title)
 
     def closeEvent(self, ev) -> None:
+        # 终审 I3:脏编辑会话先行三选拦截(同 _close_session 口径,逐会话询问);
+        # 任一取消 → 中止关闭(会话与未保存编辑原样保留)
+        for s in list(self._sessions):
+            if getattr(s, "is_dirty", False) and not self._confirm_discard(s):
+                ev.ignore()
+                return
         self._worker_cleanup()
         for s in list(self._sessions):
             s.cleanup()

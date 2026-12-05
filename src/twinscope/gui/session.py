@@ -63,6 +63,16 @@ def is_rich_route(l_src: SideSource, r_src: SideSource) -> bool:
     return l_src.kind == "file" and r_src.kind == "file"
 
 
+def dominant_eol(text: str) -> str:
+    """主流换行样式(终审 I1):\r\n 严格多于孤立 \n → "\r\n",否则 "\n"。
+
+    保存还原的基准(Qt 缓冲一律 \n 域);混合换行按主流样式归一(申报语义),
+    无换行/纯 LF/纯孤 \r → "\n"。
+    """
+    crlf = text.count("\r\n")
+    return "\r\n" if crlf > text.count("\n") - crlf else "\n"
+
+
 class SessionView(QWidget):
     statusMessage = Signal(str)
     rerunRequested = Signal()
@@ -231,6 +241,8 @@ class TextCompareSession(SessionView):
         self._text_cache: dict[str, str] = {}
         # 各侧装载编码(_text_done 回填;Task 4 另存为用)
         self._encodings: dict[str, str] = {}
+        # 各侧主流换行样式(终审 I1:_load_side_text/_text_done 回填;保存还原用)
+        self._eols: dict[str, str] = {}
         # blank 侧 scratch 目录(按侧记;blank 的 value 即 scratch 文件路径)
         self._scratch_dirs: dict[str, str] = {}
         for side, src in (("left", l_src), ("right", r_src)):
@@ -320,9 +332,11 @@ class TextCompareSession(SessionView):
     def save_side(self, side: str) -> str:
         """保存该侧:file 写回原文件,blank 走「另存为…」,clipboard 无保存目标。
 
-        file 侧按 worker 回填的探测编码写回(_encodings;未回填时兜底 utf-8),
-        newline="" 按编辑器文本原样落盘(不做平台换行翻译);blank 侧弹另存为
-        对话框(取消/拒绝覆盖 → cancelled)。返回 "saved"/"saved-as"/"cancelled"/
+        file 侧按 worker 回填的探测编码写回(_encodings;未回填时兜底 utf-8);
+        换行样式保留(终审 I1):Qt 缓冲一律 \n 域,落盘前还原装载记录的主流
+        EOL(_eols;混合换行按主流归一 —— 申报语义),CRLF 文件不再被改写为 LF;
+        newline="" 全程不做平台换行翻译。blank 侧弹另存为对话框(取消/拒绝覆盖
+        → cancelled),键入内容原样落盘。返回 "saved"/"saved-as"/"cancelled"/
         "no-target"/"failed";成功即同步原文缓存并回写该侧基线分量
         (Fix round 2:脏 = texts() vs 基线的状态计算,只净该侧 —— 另一侧
         未保存编辑不受影响,部分失败时整视图仍脏受 ● 保护)。
@@ -339,16 +353,22 @@ class TextCompareSession(SessionView):
         if src.kind == "blank":
             if self.editor_view.save_as(side) is None:  # 另存为对话框取消/拒绝覆盖
                 return "cancelled"
+            write_text = text  # 用户键入内容无原始 EOL 可循 → 缓冲原样落盘(申报语义)
         else:
+            write_text = text
+            if self._eols.get(side, "\n") == "\r\n":
+                # 终审 I1 换行样式保留:Qt 缓冲一律 \n 域(QPlainTextEdit 归一),
+                # 落盘前还原装载时记录的主流样式(混合换行按主流归一,申报语义)
+                write_text = text.replace("\n", "\r\n")
             enc = self._encodings.get(side, "utf-8")
             try:
                 with open(src.value, "w", encoding=enc, newline="") as f:
-                    f.write(text)
+                    f.write(write_text)
             except OSError as exc:
                 self.report_status(f"保存失败:{exc}")
                 return "failed"
-        self._text_cache[side] = text
-        self.editor_view.set_side_baseline(side, text)  # 该侧新基线;另一侧脏状态独立保留
+        self._text_cache[side] = write_text  # 缓存 = 盘上真实文本(CRLF 侧为 \r\n 域)
+        self.editor_view.set_side_baseline(side, text)  # 基线 = 缓冲(\n 域);另一侧脏状态独立保留
         return "saved-as" if src.kind == "blank" else "saved"
 
     def copy_side(self, side: str) -> bool:
@@ -426,6 +446,7 @@ class TextCompareSession(SessionView):
         except Exception as exc:  # noqa: BLE001 — 任何装载失败(大小/二进制/IO)统一降级
             return None, str(exc)
         self._encodings[side] = enc
+        self._eols[side] = dominant_eol(text)  # 终审 I1:装载即记录主流换行样式
         return text, ""
 
     def _read_file(self, side: str, path: str) -> str | None:

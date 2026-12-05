@@ -326,7 +326,7 @@ def test_rerun_editor_route_reports_live_diff_hint(qapp, tmp_path, monkeypatch):
     assert w.statusBar().currentMessage() == "实时比较已启用,无需手动比较"
 
 
-# ---- worker 契约扩展:_text_task 返回原文/编码,_text_done 回填缓存 ----
+# ---- worker 契约扩展:_text_task 返回原文/编码/主流EOL,_text_done 回填缓存 ----
 
 def test_text_task_returns_texts_and_encodings(qapp, tmp_path):
     from twinscope.core.rules.ruleset import BUILT_IN
@@ -336,10 +336,11 @@ def test_text_task_returns_texts_and_encodings(qapp, tmp_path):
     payload = mw.MainWindow._text_task(
         SideSource.file(a), SideSource.file(b), DiffOptions(), BUILT_IN["default"], None
     )
-    assert len(payload) == 5
-    result, l_text, r_text, l_enc, r_enc = payload
+    assert len(payload) == 7  # 终审 I1 起随载荷携带两侧主流 EOL
+    result, l_text, r_text, l_enc, r_enc, l_eol, r_eol = payload
     assert (l_text, r_text) == ("alpha\nbeta\n", "alpha\ngamma\n")
     assert "utf" in l_enc.lower() and "utf" in r_enc.lower()
+    assert (l_eol, r_eol) == ("\n", "\n")  # LF 文件 → 主流 \n
     assert not result.identical
     # 非 file 侧:文本取快照,编码占位 "clipboard"
     p2 = mw.MainWindow._text_task(
@@ -357,9 +358,10 @@ def test_text_done_fills_cache_and_encodings(qapp, tmp_path, monkeypatch):
     s = _rich_session(tmp_path)
     w._add_session(s)
     res = compare("x\n", "y\n", BUILT_IN["default"])
-    w._text_done((res, "x\n", "y\n", "utf-8", "gbk"), w._generation, s)
+    w._text_done((res, "x\n", "y\n", "utf-8", "gbk", "\n", "\n"), w._generation, s)
     assert s._text_cache == {"left": "x\n", "right": "y\n"}
     assert s._encodings == {"left": "utf-8", "right": "gbk"}, "Task 4 保存用编码"
+    assert s._eols == {"left": "\n", "right": "\n"}, "终审 I1:主流 EOL 回填(保存还原用)"
     assert s.text_view.left.result is res  # 富视图照常重放
 
 
@@ -445,3 +447,59 @@ def test_save_side_refuses_when_cache_entry_missing(qapp, tmp_path):
     assert s.save_side("left") == "failed"
     assert open(a, "rb").read() == before, "缺缓存侧拒绝写回(防陈旧/空缓冲截断原文件)"
     assert "拒绝保存" in (s.pending_status or "")
+
+
+# ---- 终审 I3:closeEvent 拦截脏编辑会话(tab 关闭已有拦截,整窗关闭此前裸奔) ----
+
+def _dirty_window_session(qapp, tmp_path, monkeypatch):
+    """带脏编辑会话的窗口(真实 F4 路径);返回 (窗口, 会话, 左路径)。"""
+    a, b = _files(tmp_path)
+    w = make_mw(qapp, monkeypatch)
+    w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
+    s = w._sessions[0]
+    w._toggle_edit_mode()
+    s.editor_view.left_edit.setPlainText("alpha\nBETA\n")
+    w.show()
+    qapp.processEvents()
+    return w, s, str(a)
+
+
+def test_close_event_dirty_cancel_aborts_close(qapp, tmp_path, monkeypatch):
+    w, s, _a = _dirty_window_session(qapp, tmp_path, monkeypatch)
+    _stub_question(monkeypatch, QMessageBox.StandardButton.Cancel)
+    w.close()
+    qapp.processEvents()
+    assert w.isVisible(), "取消 → 中止关闭,窗口保留"
+    assert s in w._sessions, "会话原样保留"
+    assert s.editor_view.left_edit.toPlainText() == "alpha\nBETA\n", "编辑原样保留"
+
+
+def test_close_event_dirty_discard_closes(qapp, tmp_path, monkeypatch):
+    w, s, _a = _dirty_window_session(qapp, tmp_path, monkeypatch)
+    _stub_question(monkeypatch, QMessageBox.StandardButton.Discard)
+    w.close()
+    qapp.processEvents()
+    assert not w.isVisible(), "放弃修改 → 放行关闭"
+
+
+def test_close_event_dirty_save_and_continue_persists_then_closes(qapp, tmp_path, monkeypatch):
+    w, s, a = _dirty_window_session(qapp, tmp_path, monkeypatch)
+    _stub_question(monkeypatch, QMessageBox.StandardButton.Save)
+    w.close()
+    qapp.processEvents()
+    assert not w.isVisible(), "保存并继续 → 放行关闭"
+    with open(a, encoding="utf-8", newline="") as f:
+        assert f.read() == "alpha\nBETA\n", "关闭前已落盘"
+
+
+def test_close_event_clean_sessions_close_without_dialog(qapp, tmp_path, monkeypatch):
+    a, b = _files(tmp_path)
+    w = make_mw(qapp, monkeypatch)
+    w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
+    w.show()
+    qapp.processEvents()
+    calls = _stub_question(monkeypatch, QMessageBox.StandardButton.Cancel)  # 弹了即失败
+    w.close()
+    qapp.processEvents()
+    assert calls == [], "无脏会话 → 关闭不弹确认"
+    assert not w.isVisible()
