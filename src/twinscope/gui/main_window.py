@@ -17,18 +17,28 @@ from PySide6.QtWidgets import (
 from ..app.image_loader import load_image_array
 from ..app.loader import load_text_side
 from ..app.orchestrator import Worker
-from ..app.scratch import new_scratch_pair
+from ..app.scratch import new_scratch_side
 from ..core.diff.engine import compare
 from ..core.image import AlignMode, diff_images
 from ..core.rules.ruleset import BUILT_IN, RuleSet
 from ..core.scan.scanner import FolderScanner
 from ..core.types import CompareMode, CompareOptions, DiffOptions
-from .blank_text_view import BlankTextView
 from .home import HomeWidget
 from .image_view import ImageSessionView
 from .options_dialog import OPTION_DEFAULTS, OptionsDialog
-from .session import FolderSession, SessionKind, SessionView, TextSession
-from .setup_dialogs import FolderSetupDialog, TextSetupDialog
+from .session import (
+    FolderSession,
+    SessionKind,
+    SessionView,
+    SideSource,
+    TextCompareSession,
+    is_rich_route,
+)
+from .setup_dialogs import (
+    FileCompareSetupDialog,
+    FolderSetupDialog,
+    TextCompareSetupDialog,
+)
 from .theme import THEMES, apply_theme, view_colors
 
 ORG = "TwinScope"
@@ -131,6 +141,9 @@ class MainWindow(QMainWindow):
         self._sessions.append(view)
         idx = self.tabs.addTab(view, view.title)
         self._wire_session(view)
+        if view.pending_status:
+            self.statusBar().showMessage(view.pending_status)  # 构造期暂存的状态补发
+            view.pending_status = None
         self.stack.setCurrentWidget(self.tabs)
         self.tabs.setCurrentIndex(idx)
         self._update_action_context()
@@ -151,11 +164,13 @@ class MainWindow(QMainWindow):
         view.rerunRequested.connect(lambda v=view: self._rerun_session(v))
         if isinstance(view, FolderSession):
             view.openTextCompare.connect(lambda l, r: self._create_text_session(
-                ("file", l), ("file", r), title_hint=os.path.basename(l)
+                SideSource.file(l), SideSource.file(r),
+                kind=SessionKind.TEXT, title_hint=os.path.basename(l),
             ))
             view._confirm_rescan = False  # 拖放重设根目录才需要确认,初始无需
-        if isinstance(view, TextSession):
-            view.set_drop_handler(lambda side, src, v=view: self._on_text_side_dropped(v, side, src))
+        if isinstance(view, TextCompareSession):
+            view.set_drop_handler(lambda side, path, v=view: self._on_text_side_dropped(v, side, path))
+            view.set_confirm_switch(lambda side, path, v=view: self._confirm_source_switch(v, side, path))
 
     def _title_for(self, kind: SessionKind, base: str) -> str:
         n = self._title_counters.get(kind, 0) + 1
@@ -176,39 +191,26 @@ class MainWindow(QMainWindow):
             act.setChecked(cur.filter_state[i] if is_folder else True)
             act.blockSignals(False)
 
-    # ---- 新建会话入口 ----
+    # ---- 新建会话入口(10A 收敛:三卡 = 文件夹比较/文件比较/文本比较) ----
     def _on_card(self, key: str) -> None:
         if key == "folder":
             dlg = FolderSetupDialog(self)
             if dlg.exec() == FolderSetupDialog.DialogCode.Accepted:
                 self._create_folder_session(dlg.left_path, dlg.right_path)
         elif key == "text":
-            dlg = TextSetupDialog(self)
-            if dlg.exec() == TextSetupDialog.DialogCode.Accepted:
-                self._create_text_session(("file", dlg.left_path), ("file", dlg.right_path))
-        elif key == "clip":
-            from .setup_dialogs import ClipSetupDialog
-
-            dlg = ClipSetupDialog(self)
-            if dlg.exec() == ClipSetupDialog.DialogCode.Accepted:
+            dlg = FileCompareSetupDialog(self)
+            if dlg.exec() == FileCompareSetupDialog.DialogCode.Accepted:
+                self._create_text_session(
+                    SideSource.file(dlg.left_path), SideSource.file(dlg.right_path),
+                    kind=SessionKind.TEXT,
+                )
+        elif key == "compare":
+            dlg = TextCompareSetupDialog(self)
+            if dlg.exec() == TextCompareSetupDialog.DialogCode.Accepted:
                 l_src, r_src = dlg.sources()
-                # 剪贴板文本在主线程读定并捕获进参数(worker 不触碰 QClipboard)
-                clip_text = QApplication.clipboard().text()  # 单次快照,两侧一致
-                if l_src[0] == "clipboard":
-                    l_src = ("clipboard", clip_text)
-                if r_src[0] == "clipboard":
-                    r_src = ("clipboard", clip_text)
-                if any(s[0] == "clipboard" and not s[1] for s in (l_src, r_src)):
-                    self.statusBar().showMessage("剪贴板为空,无法比较")
-                    return
-                self._create_text_session(l_src, r_src, kind=SessionKind.FILE_CLIP)
+                self._create_text_session(l_src, r_src, kind=SessionKind.TEXT_COMPARE)
         elif key == "image":
             self._prompt_image_paths()
-        elif key == "blank":
-            l, r, d = new_scratch_pair()
-            v = BlankTextView(self._colors, left_path=l, right_path=r, scratch_dir=d)
-            v.title = self._title_for(SessionKind.BLANK_TEXT, "空白文本")
-            self._add_session(v)
 
     # ---- 首页拖放决策落地(Task 9:决策由 HomeWidget 发出,建会话在此执行) ----
     def _on_home_drop(self, decision: tuple) -> None:
@@ -216,7 +218,10 @@ class MainWindow(QMainWindow):
         if kind == "folder-session":
             self._create_folder_session(decision[1], decision[2])
         elif kind == "text-session":
-            self._create_text_session(("file", decision[1]), ("file", decision[2]))
+            self._create_text_session(
+                SideSource.file(decision[1]), SideSource.file(decision[2]),
+                kind=SessionKind.TEXT,
+            )
         elif kind == "setup-folder":
             dlg = FolderSetupDialog(self)
             dlg.combo_left.setEditText(decision[1])  # 预填被拖一侧(默认左)
@@ -224,11 +229,14 @@ class MainWindow(QMainWindow):
             if accepted and dlg.left_path and dlg.right_path:
                 self._create_folder_session(dlg.left_path, dlg.right_path)
         elif kind == "setup-text":
-            dlg = TextSetupDialog(self)
+            dlg = FileCompareSetupDialog(self)
             dlg.combo_left.setEditText(decision[1])
-            accepted = dlg.exec() == TextSetupDialog.DialogCode.Accepted
+            accepted = dlg.exec() == FileCompareSetupDialog.DialogCode.Accepted
             if accepted and dlg.left_path and dlg.right_path:
-                self._create_text_session(("file", dlg.left_path), ("file", dlg.right_path))
+                self._create_text_session(
+                    SideSource.file(dlg.left_path), SideSource.file(dlg.right_path),
+                    kind=SessionKind.TEXT,
+                )
         elif kind == "mixed":
             self.statusBar().showMessage("文件夹与文件不能互相比较")
 
@@ -239,15 +247,12 @@ class MainWindow(QMainWindow):
         act_nf = QAction("文件夹比较", self)
         act_nf.triggered.connect(lambda: self._on_card("folder"))
         m_new.addAction(act_nf)
-        act_nt = QAction("文本比较", self)
+        act_nt = QAction("文件比较", self)
         act_nt.triggered.connect(lambda: self._on_card("text"))
         m_new.addAction(act_nt)
-        act_nb = QAction("空白文本", self)
-        act_nb.triggered.connect(lambda: self._on_card("blank"))
-        m_new.addAction(act_nb)
-        act_nc = QAction("文件对比", self)
-        act_nc.triggered.connect(lambda: self._on_card("clip"))
-        m_new.addAction(act_nc)
+        act_ntc = QAction("文本比较", self)
+        act_ntc.triggered.connect(lambda: self._on_card("compare"))
+        m_new.addAction(act_ntc)
         act_ni = QAction("图片比较", self)
         act_ni.triggered.connect(lambda: self._on_card("image"))
         m_new.addAction(act_ni)
@@ -478,9 +483,9 @@ class MainWindow(QMainWindow):
 
     def _create_text_session(
         self,
-        l_src: tuple,
-        r_src: tuple,
-        kind: SessionKind = SessionKind.TEXT,
+        l_src: SideSource,
+        r_src: SideSource,
+        kind: SessionKind = SessionKind.TEXT_COMPARE,
         title_hint: str | None = None,
     ) -> None:
         if not self._validate_text_sources(l_src, r_src):
@@ -488,22 +493,53 @@ class MainWindow(QMainWindow):
         opt = self._big_file_confirm(l_src, r_src)
         if opt is None:
             return
+        resolved = self._resolve_sources(l_src, r_src)
+        if resolved is None:
+            return
+        l_src, r_src = resolved
         defaults = load_options()  # 新会话取选项对话框的默认忽略规则(FR-14-07)
         rules = RuleSet(
             rule_id="session-default",
             ignore_whitespace=bool(defaults["text/ignore_whitespace"]),
             ignore_case=bool(defaults["text/ignore_case"]),
         )
-        session = TextSession(self._colors, kind=kind,
-                              title=title_hint or self._title_for(kind, "文本比较" if kind is SessionKind.TEXT else "文件对比"))
-        session.params = (l_src, r_src, opt, rules)
+        base = "文件比较" if kind is SessionKind.TEXT else "文本比较"
+        session = TextCompareSession(
+            self._colors, l_src, r_src, kind=kind,
+            title=title_hint or self._title_for(kind, base),
+            rules=rules, opt=opt,
+        )
         self._add_session(session)
-        session.rerunRequested.emit()
+        if is_rich_route(l_src, r_src):
+            session.rerunRequested.emit()  # 富视图:worker 重比
+        # 编辑器路由:视图已按载荷预填并实时 diff,无需 worker
 
-    def _validate_text_sources(self, l_src: tuple, r_src: tuple) -> bool:
+    def _resolve_sources(
+        self, l_src: SideSource, r_src: SideSource
+    ) -> tuple[SideSource, SideSource] | None:
+        """占位来源落地:clipboard 空值占位 → 主线程快照(worker 不触碰 QClipboard);blank → 分配 scratch。"""
+        out: list[SideSource] = []
+        for side, src in (("左", l_src), ("右", r_src)):
+            if src.kind == "clipboard":
+                if src.value:  # 已带快照文本(程序化创建)→ 原样使用
+                    out.append(src)
+                    continue
+                text = QApplication.clipboard().text()  # 单次快照(setup 对话框占位)
+                if not text:
+                    self.statusBar().showMessage("剪贴板为空,无法比较")
+                    return None
+                out.append(SideSource.clipboard(text))
+            elif src.kind == "blank":
+                path, _d = new_scratch_side()
+                out.append(SideSource.blank(path))
+            else:
+                out.append(src)
+        return out[0], out[1]
+
+    def _validate_text_sources(self, l_src: SideSource, r_src: SideSource) -> bool:
         for side, src in (("左侧", l_src), ("右侧", r_src)):
-            if src[0] == "file" and not os.path.isfile(src[1]):
-                self.statusBar().showMessage(f"{side}文件不存在:{src[1]}")
+            if src.kind == "file" and not os.path.isfile(src.value):
+                self.statusBar().showMessage(f"{side}文件不存在:{src.value}")
                 return False
         return True
 
@@ -521,14 +557,17 @@ class MainWindow(QMainWindow):
             opt = DiffOptions(max_file_bytes=1 << 62)
         return opt
 
-    def _run_text_session(self, session: TextSession) -> None:
-        l_src, r_src, opt, rules = session.params
+    def _run_text_session(self, session: TextCompareSession) -> None:
+        if not is_rich_route(session.l_src, session.r_src):
+            return  # 编辑器路由:视图内实时 diff,无 worker
+        l_src, r_src, opt, rules = session.l_src, session.r_src, session.opt, session.rules
         self._worker_cleanup()
         self._generation += 1
         gen = self._generation
+        # recents 规则(10A):仅双文件来源(文件比较/双文件的文本比较)进最近列表;
+        # 含 clipboard/blank 侧的会话不进(重开不可重现)
         for src in (l_src, r_src):
-            if src[0] == "file":
-                push_recent("text", src[1])
+            push_recent("text", src.value)
         worker = Worker(lambda token, progress: self._text_task(l_src, r_src, opt, rules, token))
         worker.progressed.connect(lambda d, t, m: self.statusBar().showMessage(m))
         worker.done.connect(lambda res, g=gen, s=session: self._text_done(res, g, s))
@@ -539,12 +578,12 @@ class MainWindow(QMainWindow):
         worker.start()
 
     @staticmethod
-    def _text_task(l_src: tuple, r_src: tuple, opt: DiffOptions, rules, token) -> object:
-        lt = load_text_side(l_src[1], opt, token) if l_src[0] == "file" else (l_src[1] or "", "clipboard")
-        rt = load_text_side(r_src[1], opt, token) if r_src[0] == "file" else (r_src[1] or "", "clipboard")
+    def _text_task(l_src: SideSource, r_src: SideSource, opt: DiffOptions, rules, token) -> object:
+        lt = load_text_side(l_src.value, opt, token) if l_src.kind == "file" else (l_src.value or "", "clipboard")
+        rt = load_text_side(r_src.value, opt, token) if r_src.kind == "file" else (r_src.value or "", "clipboard")
         return compare(lt[0], rt[0], rules, opt, token)
 
-    def _text_done(self, result, gen: int, session: TextSession) -> None:
+    def _text_done(self, result, gen: int, session: TextCompareSession) -> None:
         if gen != self._generation or session not in self._sessions:
             return
         session.set_result(result)
@@ -555,7 +594,7 @@ class MainWindow(QMainWindow):
                 f"完成:{len(result.hunks)} 个差异块,{result.diff_lines} 行差异"
             )
 
-    def _text_failed(self, msg: str, gen: int, session: TextSession) -> None:
+    def _text_failed(self, msg: str, gen: int, session: TextCompareSession) -> None:
         if gen != self._generation or session not in self._sessions:
             return
         if msg.startswith("疑似二进制文件"):
@@ -642,22 +681,25 @@ class MainWindow(QMainWindow):
                     return
             view._pending_root = None  # 重扫即启:清除待回滚,防后续事件误恢复旧根
             self._start_folder_scan(view)
-        elif isinstance(view, TextSession) and view.params is not None:
+        elif isinstance(view, TextCompareSession) and view.is_rich:
             self._run_text_session(view)
+        # 编辑器路由:视图内实时 diff,rerun 无需 worker
         elif isinstance(view, ImageSessionView) and view.params is not None:
             self._run_image_session(view)
 
-    def _on_text_side_dropped(self, session: TextSession, side: str, src: tuple) -> None:
-        """拖放换侧(Task 9):参数已由 handle_drop 更新,此处负责重载重比。"""
-        self._worker_cleanup()
-        self._generation += 1
-        gen = self._generation
-        worker = Worker(lambda token, progress: self._text_task(*session.params, token))
-        worker.done.connect(lambda res, g=gen, s=session: self._text_done(res, g, s))
-        worker.failed.connect(lambda m, g=gen, s=session: self._text_failed(m, g, s))
-        self._worker = worker
+    def _on_text_side_dropped(self, session: TextCompareSession, side: str, path: str) -> None:
+        """拖放换侧(Task 9/10A):来源已由 handle_drop 更新;富视图由 worker 重比。"""
         self.statusBar().showMessage(f"已载入拖放文件到{('右侧' if side == 'right' else '左侧')}…")
-        worker.start()
+        if is_rich_route(session.l_src, session.r_src):
+            self._run_text_session(session)
+
+    def _confirm_source_switch(self, session: TextCompareSession, side: str, path: str) -> bool:
+        """文本比较(10A):拖文件入半区 → 确认「切换该侧来源为文件?」。"""
+        ans = QMessageBox.question(
+            self, "切换来源",
+            f"切换该侧来源为文件?\n{('右侧' if side == 'right' else '左侧')}: {path}",
+        )
+        return ans == QMessageBox.StandardButton.Yes
 
     def _reload_current(self, side: str) -> None:
         cur = self._current_session()
@@ -669,25 +711,8 @@ class MainWindow(QMainWindow):
         if isinstance(cur, ImageSessionView):
             self._run_image_session(cur)  # 图片会话仅整对重载(重新解码两侧)
             return
-        # 文本类会话:按参数重读指定侧(剪贴板侧重取当前剪贴板)
-        if not isinstance(cur, TextSession) or cur.params is None:
-            return
-        l_src, r_src, opt, rules = cur.params
-        if side == "left":
-            l_src = self._reread_source(l_src)
-        elif side == "right":
-            r_src = self._reread_source(r_src)
-        else:
-            l_src = self._reread_source(l_src)
-            r_src = self._reread_source(r_src)
-        cur.params = (l_src, r_src, opt, rules)
-        cur.rerunRequested.emit()
-
-    @staticmethod
-    def _reread_source(src: tuple) -> tuple:
-        if src[0] == "clipboard":
-            return ("clipboard", QApplication.clipboard().text())
-        return src  # 文件侧重跑时经 loader 自然重读
+        if isinstance(cur, TextCompareSession):
+            cur.reload(side)  # 文本会话:file 侧重读 / clipboard 侧重取 / blank no-op(10A)
 
     def _install_shortcuts(self) -> None:
         from PySide6.QtGui import QKeySequence, QShortcut

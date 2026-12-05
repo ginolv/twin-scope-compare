@@ -6,6 +6,7 @@ from PySide6.QtCore import QSettings, Qt
 from twinscope.gui import main_window as mw
 from twinscope.gui.home import HomeWidget
 from twinscope.gui.options_dialog import OPTION_DEFAULTS, OptionsDialog
+from twinscope.gui.session import SessionKind, SideSource
 
 DEFAULTS = {
     "startup/restore_last": False,
@@ -115,7 +116,7 @@ def test_new_text_session_uses_option_defaults(qapp, tmp_path, monkeypatch):
     f.write_text("Hello\n", encoding="utf-8")
     g = tmp_path / "b.txt"
     g.write_text("hello\n", encoding="utf-8")
-    w._create_text_session(("file", str(f)), ("file", str(g)))
+    w._create_text_session(SideSource.file(str(f)), SideSource.file(str(g)), kind=SessionKind.TEXT)
     _wait_until(lambda: w._sessions[0].text_view.left.result is not None, qapp)
     assert w._sessions[0].text_view.left.result.identical  # ignore_case=True 生效
 
@@ -151,7 +152,7 @@ def test_broadcast_font_updates_home_and_sessions(qapp, tmp_path):
     f.write_text("x\n", encoding="utf-8")
     g = tmp_path / "b.txt"
     g.write_text("y\n", encoding="utf-8")
-    w._create_text_session(("file", str(f)), ("file", str(g)))
+    w._create_text_session(SideSource.file(str(f)), SideSource.file(str(g)), kind=SessionKind.TEXT)
     _wait_until(lambda: w._sessions[0].text_view.left.result is not None, qapp)
     w._broadcast_font("Consolas", 16)
     assert w.home.btn_folder_card.font().pointSize() == 16

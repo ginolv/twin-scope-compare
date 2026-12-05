@@ -78,18 +78,18 @@ def test_folder_session_pending_root_and_cancel_guard(qapp, tmp_path):
 
 
 def test_text_session_handle_drop(qapp, tmp_path):
-    from twinscope.gui.session import TextSession
+    from twinscope.gui.session import SessionKind, SideSource, TextCompareSession
     from twinscope.gui.theme import view_colors
 
     old = tmp_path / "old.txt"
     new = tmp_path / "new.txt"
     old.write_text("o\n")
     new.write_text("n\n")
-    s = TextSession(view_colors("light"))
-    s.params = (("file", str(old)), ("file", str(old)), None, None)  # Task 10 起 params 含规则
-    s.set_drop_handler(lambda side, src: None)  # 主窗口接线钩子(重载由主窗口执行)
+    s = TextCompareSession(view_colors("light"), SideSource.file(str(old)),
+                           SideSource.file(str(old)), kind=SessionKind.TEXT)
+    s.set_drop_handler(lambda side, path: None)  # 主窗口接线钩子(重载由主窗口执行)
     assert s.handle_drop(str(new), "right") == "ok-text"
-    assert s.params[1] == ("file", str(new))
+    assert s.r_src == SideSource.file(str(new))
     d = tmp_path / "d"
     d.mkdir()
     assert s.handle_drop(str(d), "left") == "hint-folder-only"
@@ -103,7 +103,12 @@ from PySide6.QtGui import QDropEvent
 
 from twinscope.gui import main_window as mw
 from twinscope.gui.home import HomeWidget
-from twinscope.gui.session import FolderSession, TextSession
+from twinscope.gui.session import (
+    FolderSession,
+    SessionKind,
+    SideSource,
+    TextCompareSession,
+)
 from twinscope.gui.theme import view_colors
 
 
@@ -240,7 +245,8 @@ def test_home_drop_two_files_creates_text_session(qapp, tmp_path):
     w.home.dropEvent(_drop_ev(_url_mime([str(f1), str(f2)])))
     assert len(w._sessions) == 1
     s = w._sessions[0]
-    assert s.params[0] == ("file", str(f1)) and s.params[1] == ("file", str(f2))
+    assert s.kind is SessionKind.TEXT  # 首页矩阵不变:文件+文件 → 文件比较(富视图)
+    assert s.l_src == SideSource.file(str(f1)) and s.r_src == SideSource.file(str(f2))
     _wait_until(lambda: s.text_view.left.result is not None, qapp)
     assert s.text_view.left.result.identical
 
@@ -348,13 +354,14 @@ def test_home_drop_single_file_prefills_text_dialog(qapp, tmp_path, monkeypatch)
         def right_path(self) -> str:
             return str(g)
 
-    monkeypatch.setattr(mw, "TextSetupDialog", _StubDlg)
+    monkeypatch.setattr(mw, "FileCompareSetupDialog", _StubDlg)
     w = mw.MainWindow()
     w.home.dropEvent(_drop_ev(_url_mime([str(f)])))
     assert created and created[0].combo_left.text == str(f)
     assert len(w._sessions) == 1
     s = w._sessions[0]
-    assert s.params[0] == ("file", str(f)) and s.params[1] == ("file", str(g))
+    assert s.kind is SessionKind.TEXT  # 单文件拖入 → 文件比较 setup 预填(矩阵不变)
+    assert s.l_src == SideSource.file(str(f)) and s.r_src == SideSource.file(str(g))
 
 
 def test_folder_session_drop_side_judged_by_x(qapp, tmp_path):
@@ -470,7 +477,7 @@ def test_folder_session_drop_file_unsupported(qapp, tmp_path):
 def test_text_session_drop_folder_unsupported(qapp, tmp_path):
     d = tmp_path / "d"
     d.mkdir()
-    s = TextSession(view_colors("light"))
+    s = TextCompareSession(view_colors("light"), SideSource.clipboard("l"), SideSource.clipboard("r"))
     msgs = []
     s.statusMessage.connect(msgs.append)
     s.dropEvent(_drop_ev(_url_mime([str(d)]), x=100))
@@ -483,7 +490,8 @@ def test_text_session_drop_replaces_side_and_recompares(qapp, tmp_path):
     old.write_text("one\n", encoding="utf-8")
     new.write_text("one\ntwo\n", encoding="utf-8")
     w = mw.MainWindow()
-    w._create_text_session(("file", str(old)), ("file", str(old)))
+    w._create_text_session(SideSource.file(str(old)), SideSource.file(str(old)),
+                           kind=SessionKind.TEXT)
     s = w._sessions[0]
     _wait_until(lambda: s.text_view.left.result is not None and s.text_view.left.result.identical, qapp)
     notes = []
@@ -492,9 +500,86 @@ def test_text_session_drop_replaces_side_and_recompares(qapp, tmp_path):
     s.show()
     qapp.processEvents()
     s.dropEvent(_drop_ev(_url_mime([str(new)]), x=700))
-    assert s.params[1] == ("file", str(new))
-    assert s.params[0] == ("file", str(old))  # 另一侧不受影响
+    assert s.r_src == SideSource.file(str(new))
+    assert s.l_src == SideSource.file(str(old))  # 另一侧不受影响
     _wait_until(lambda: s.text_view.left.result is not None
                 and not s.text_view.left.result.identical, qapp)
     assert any(m.startswith("已载入拖放文件到右侧") for m in notes)
+
+
+# ---- 10A 矩阵 7:文本比较(TEXT_COMPARE)会话内拖文件 → 确认「切换该侧来源为文件?」 ----
+
+def test_text_compare_drop_asks_confirm_then_switches_side(qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    f = tmp_path / "f.txt"
+    f.write_text("from file\n", encoding="utf-8")
+    w = mw.MainWindow()
+    w._create_text_session(SideSource.clipboard("l"), SideSource.clipboard("r"))
+    s = w._sessions[0]
+    assert s.editor_view is not None
+    asked = []
+
+    def fake_question(parent, title, body, *a, **k):
+        asked.append((title, body))
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(mw.QMessageBox, "question", fake_question)
+    s.resize(800, 400)
+    s.show()
+    qapp.processEvents()
+    s.dropEvent(_drop_ev(_url_mime([str(f)]), x=100))  # 左半区
+    assert asked and "切换该侧来源为文件" in asked[0][1]  # 确认文案
+    assert s.l_src == SideSource.file(str(f))
+    assert s.editor_view.left_edit.isReadOnly()
+    assert s.editor_view.left_edit.toPlainText() == "from file\n"  # 该侧变文件来源并重比(编辑器内)
+
+
+def test_text_compare_drop_declined_keeps_side(qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    f = tmp_path / "f.txt"
+    f.write_text("from file\n", encoding="utf-8")
+    w = mw.MainWindow()
+    w._create_text_session(SideSource.clipboard("left content"), SideSource.clipboard("r"))
+    s = w._sessions[0]
+    monkeypatch.setattr(
+        mw.QMessageBox, "question",
+        lambda *a, **k: QMessageBox.StandardButton.No,
+    )
+    msgs = []
+    s.statusMessage.connect(msgs.append)
+    s.resize(800, 400)
+    s.show()
+    qapp.processEvents()
+    s.dropEvent(_drop_ev(_url_mime([str(f)]), x=100))
+    assert s.l_src == SideSource.clipboard("left content")  # 拒绝 → 来源不变
+    assert s.editor_view.left_edit.toPlainText() == "left content"
+    assert any("已取消切换来源" in m for m in msgs)
+
+
+def test_text_compare_drop_flip_to_double_file_recompares_via_worker(qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    a = tmp_path / "a.txt"
+    f = tmp_path / "f.txt"
+    a.write_text("a\n", encoding="utf-8")
+    f.write_text("a\nb\n", encoding="utf-8")
+    w = mw.MainWindow()
+    w._create_text_session(SideSource.file(str(a)), SideSource.clipboard("c"))
+    s = w._sessions[0]
+    assert s.editor_view is not None
+    monkeypatch.setattr(
+        mw.QMessageBox, "question",
+        lambda *a, **k: QMessageBox.StandardButton.Yes,
+    )
+    s.resize(800, 400)
+    s.show()
+    qapp.processEvents()
+    s.dropEvent(_drop_ev(_url_mime([str(f)]), x=700))  # 右半区 → 双文件
+    assert s.r_src == SideSource.file(str(f))
+    assert s.text_view is not None  # 升级富视图
+    assert s.editor_view is None
+    _wait_until(lambda: s.text_view.left.result is not None, qapp)
+    assert s.text_view.left.result.diff_lines == 1  # worker 已重比
 

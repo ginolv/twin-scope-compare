@@ -1,4 +1,8 @@
-"""新建会话的 setup 对话框(一期规格 §3:点大卡 → QDialog → 创建会话 tab)。"""
+"""新建会话的 setup 对话框(一期规格 §3;10A:文本比较 setup 三源化)。
+
+- FileCompareSetupDialog:文件比较 setup,两个文件选择器(原文本比较 setup 更名语义)。
+- TextCompareSetupDialog:文本比较 setup,每侧来源三选一(文件|粘贴板|空白)+ 联动控件。
+"""
 from __future__ import annotations
 
 from PySide6.QtWidgets import (
@@ -11,6 +15,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from .session import SideSource
 
 
 def path_row(parent: QWidget, label: str, kind: str, is_dir: bool) -> tuple[QWidget, QComboBox]:
@@ -83,20 +89,28 @@ class FolderSetupDialog(_SetupDialog):
         super().__init__(parent, "文件夹比较", "左侧目录", "右侧目录", "folder", True)
 
 
-class TextSetupDialog(_SetupDialog):
+class FileCompareSetupDialog(_SetupDialog):
+    """文件比较 setup(10A,原文本比较 setup 更名语义):两侧均为真实存在的文件。"""
+
     def __init__(self, parent=None) -> None:
-        super().__init__(parent, "文本比较", "左侧文件", "右侧文件", "text", False)
+        super().__init__(parent, "文件比较", "左侧文件", "右侧文件", "text", False)
 
 
-class ClipSetupDialog(QDialog):
-    """文件对比 setup:每侧来源可选「文件 | 剪贴板」(一期规格 §4.2)。"""
+class TextCompareSetupDialog(QDialog):
+    """文本比较 setup(10A):每侧来源三选一(文件 | 粘贴板 | 空白)+ 联动控件。
+
+    文件 → 路径选择器;粘贴板 → 字符数预览;空白 → 无需输入。
+    """
+
+    SOURCE_ITEMS = ("文件", "粘贴板", "空白")
+    MODES = ("file", "clipboard", "blank")
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("文件对比")
+        self.setWindowTitle("文本比较")
         self.setMinimumWidth(620)
         v = QVBoxLayout(self)
-        t = QLabel("文件对比:一侧或两侧内容可来自剪贴板")
+        t = QLabel("文本比较:每侧来源可选 文件 / 粘贴板 / 空白")
         f = t.font()
         f.setPointSize(14)
         f.setBold(True)
@@ -106,28 +120,33 @@ class ClipSetupDialog(QDialog):
         self._rows: dict[str, dict] = {}
         self._modes: dict[str, str] = {"left": "file", "right": "file"}
         sides = QVBoxLayout()
-        for side, label in (("left", "左侧文件"), ("right", "右侧文件")):
+        for side, label in (("left", "左侧来源"), ("right", "右侧来源")):
             wrap = QWidget()
             wl = QVBoxLayout(wrap)
             wl.setContentsMargins(0, 0, 0, 0)
             h = QHBoxLayout()
-            h.addWidget(QLabel("来源"))
+            h.addWidget(QLabel(label))
             mode = QComboBox()
-            mode.addItems(["文件", "剪贴板"])
-            mode.currentIndexChanged.connect(lambda idx, s=side: self._set_side_mode(s, idx))
+            mode.addItems(list(self.SOURCE_ITEMS))
+            mode.currentIndexChanged.connect(lambda idx, s=side: self._on_mode_changed(s, idx))
             h.addWidget(mode)
             h.addStretch(1)
             wl.addLayout(h)
-            row, combo = path_row(self, label, "text", False)
+            row, combo = path_row(self, "路径", "text", False)
             wl.addWidget(row)
-            self._rows[side] = {"mode": mode, "combo": combo, "row": row}
+            clip_label = QLabel("")
+            wl.addWidget(clip_label)
+            self._rows[side] = {
+                "mode": mode,
+                "combo": combo,
+                "row": row,
+                "clip_label": clip_label,
+            }
             sides.addWidget(wrap)
         v.addLayout(sides)
-        # 与 _SetupDialog 一致的左右路径下拉别名(path_row 逐侧构建后回填)
+        # 左右路径下拉别名(与 _SetupDialog 一致;path_row 逐侧构建后回填)
         self.combo_left = self._rows["left"]["combo"]
         self.combo_right = self._rows["right"]["combo"]
-        self.clip_info = QLabel("")
-        v.addWidget(self.clip_info)
         self.buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
@@ -135,41 +154,43 @@ class ClipSetupDialog(QDialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         v.addWidget(self.buttons)
-        self.refresh_clipboard_state()
+        for side in ("left", "right"):
+            self._rows[side]["combo"].editTextChanged.connect(lambda _t: self.refresh_state())
+        self.refresh_state()
 
-    def _set_side_mode(self, side: str, idx: int) -> None:
-        self._modes[side] = "file" if idx == 0 else "clipboard"
-        self.refresh_clipboard_state()
+    # ---- 来源切换与联动 ----
+    def _on_mode_changed(self, side: str, idx: int) -> None:
+        self._modes[side] = self.MODES[idx]
+        self.refresh_state()
 
     def set_side_mode(self, side: str, mode: str) -> None:
-        idx = 0 if mode == "file" else 1
+        idx = self.MODES.index(mode)
         cb = self._rows[side]["mode"]  # 同步下拉显示;屏蔽信号避免回调递归
         cb.blockSignals(True)
         cb.setCurrentIndex(idx)
         cb.blockSignals(False)
-        self._set_side_mode(side, idx)
+        self._on_mode_changed(side, idx)
 
-    def refresh_clipboard_state(self) -> None:
+    def refresh_state(self) -> None:
+        """联动:文件 → 显示路径行;粘贴板 → 显示字符数预览;空白 → 两者皆隐。"""
         from PySide6.QtWidgets import QApplication
 
-        text = QApplication.clipboard().text()
-        empty = not text
-        self.clip_info.setText(
-            f"剪贴板:{len(text)} 字符" + ("(为空——选中剪贴板的侧将不可比较)" if empty else "")
-        )
-        clip_sides = [s for s in ("left", "right") if self._modes[s] == "clipboard"]
-        blocked = bool(clip_sides) and empty
-        # 空剪贴板且侧选了剪贴板 → 红字提示,与禁用确定的守卫同一条件
-        self.clip_info.setStyleSheet("color: #d32f2f;" if blocked else "")
-        ok = self.buttons.button(QDialogButtonBox.StandardButton.Ok)
-        ok.setEnabled(not blocked)
-        for s in ("left", "right"):
-            self._rows[s]["combo"].setEnabled(self._modes[s] == "file")
+        clip_text = QApplication.clipboard().text()
+        for side in ("left", "right"):
+            mode = self._modes[side]
+            self._rows[side]["row"].setVisible(mode == "file")
+            self._rows[side]["clip_label"].setVisible(mode == "clipboard")
+            if mode == "clipboard":
+                self._rows[side]["clip_label"].setText(f"剪贴板:{len(clip_text)} 字符")
 
-    def sources(self) -> tuple[tuple, tuple]:
-        def src(side: str) -> tuple:
-            if self._modes[side] == "clipboard":
-                return ("clipboard", None)  # 主线程创建会话时再读剪贴板
-            return ("file", self._rows[side]["combo"].currentText().strip())
+    # ---- 结果 ----
+    def sources(self) -> tuple[SideSource, SideSource]:
+        def src(side: str) -> SideSource:
+            mode = self._modes[side]
+            if mode == "file":
+                return SideSource.file(self._rows[side]["combo"].currentText().strip())
+            if mode == "clipboard":
+                return SideSource.clipboard("")  # 占位:主线程创建会话时快照剪贴板
+            return SideSource.blank("")  # 占位:主线程创建会话时分配 scratch
 
         return src("left"), src("right")

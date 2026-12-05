@@ -1,7 +1,8 @@
-"""Task 8:F5 按需重新加载(工具栏/视图菜单/快捷键,按会话类型分派)。"""
+"""Task 8/10A:F5 按需重新加载(按会话类型与来源分派:file 重读/clipboard 重取/blank no-op)。"""
 import time
 
 from twinscope.gui import main_window as mw
+from twinscope.gui.session import SessionKind, SideSource
 
 
 def _wait_until(pred, qapp, timeout_s: float = 10.0) -> None:
@@ -28,7 +29,7 @@ def test_text_session_reload_after_file_change(qapp, tmp_path):
     l.write_text("one\n", encoding="utf-8")
     r.write_text("one\n", encoding="utf-8")
     w = mw.MainWindow()
-    w._create_text_session(("file", str(l)), ("file", str(r)))
+    w._create_text_session(SideSource.file(str(l)), SideSource.file(str(r)), kind=SessionKind.TEXT)
     _wait_until(lambda: w._sessions[0].text_view.left.result is not None, qapp)
     assert w._sessions[0].text_view.left.result.identical
     l.write_text("one\ntwo\n", encoding="utf-8")
@@ -42,26 +43,36 @@ def test_text_session_reload_left_side_only(qapp, tmp_path):
     l.write_text("one\n", encoding="utf-8")
     r.write_text("one\n", encoding="utf-8")
     w = mw.MainWindow()
-    w._create_text_session(("file", str(l)), ("file", str(r)))
+    w._create_text_session(SideSource.file(str(l)), SideSource.file(str(r)), kind=SessionKind.TEXT)
     _wait_until(lambda: w._sessions[0].text_view.left.result is not None, qapp)
-    assert w.act_reload.isEnabled()  # 文本会话具备 can_reload → 工具栏动作可用
+    assert w.act_reload.isEnabled()  # 文件比较会话具备 can_reload → 工具栏动作可用
     l.write_text("x\n", encoding="utf-8")
     w._reload_current("left")
     _wait_until(lambda: not w._sessions[0].text_view.left.result.identical, qapp)
 
 
 def test_clipboard_side_reload_rereads_clipboard(qapp, tmp_path):
+    """10A:剪贴板侧 F5 → 重取当前剪贴板并替换编辑器内容(编辑丢失 = 重置)。"""
     from PySide6.QtWidgets import QApplication
 
     f = tmp_path / "a.txt"
     f.write_text("from file\n", encoding="utf-8")
     QApplication.clipboard().setText("from clipboard v1")
     w = mw.MainWindow()
-    w._create_text_session(("file", str(f)), ("clipboard", "from clipboard v1"))
-    _wait_until(lambda: w._sessions[0].text_view.left.result is not None, qapp)
+    w._create_text_session(SideSource.file(str(f)), SideSource.clipboard("from clipboard v1"))
+    assert w._sessions[0].editor_view is not None  # 含剪贴板侧 → 编辑器视图
+    ev = w._sessions[0].editor_view
+    assert ev.right_edit.toPlainText() == "from clipboard v1"
     QApplication.clipboard().setText("from clipboard v2\nextra\n")
     w._reload_current("both")
-    _wait_until(lambda: w._sessions[0].text_view.left.result.diff_lines == 3, qapp)
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        qapp.processEvents()
+        if ev.right_edit.toPlainText() == "from clipboard v2\nextra\n":
+            break
+        time.sleep(0.02)
+    assert ev.right_edit.toPlainText() == "from clipboard v2\nextra\n"  # 内容被剪贴板快照替换
+    assert ev.left_edit.toPlainText() == "from file\n"  # 文件侧只读预填不变
 
 
 def test_folder_session_reload_rescans(qapp, tmp_path):
@@ -170,7 +181,7 @@ def test_reload_vanished_file_surfaces_error_without_crash(qapp, tmp_path, monke
     l.write_text("one\n", encoding="utf-8")
     r.write_text("one\n", encoding="utf-8")
     w = mw.MainWindow()
-    w._create_text_session(("file", str(l)), ("file", str(r)))
+    w._create_text_session(SideSource.file(str(l)), SideSource.file(str(r)), kind=SessionKind.TEXT)
     _wait_until(lambda: w._sessions[0].text_view.left.result is not None, qapp)
     l.unlink()
     shown = []
@@ -180,18 +191,22 @@ def test_reload_vanished_file_surfaces_error_without_crash(qapp, tmp_path, monke
     assert w._sessions  # 会话仍在,未崩溃
 
 
-def test_reload_action_disabled_for_blank(qapp):
-    from twinscope.app.scratch import new_scratch_pair
-    from twinscope.gui.blank_text_view import BlankTextView
+def test_reload_action_disabled_for_blank_blank(qapp):
+    """双空白侧无重载语义 → 工具栏重新加载禁用(10A)。"""
+    from twinscope.gui.session import TextCompareSession
     from twinscope.gui.theme import view_colors
 
-    l, r, d = new_scratch_pair()
     w = mw.MainWindow()
-    v = BlankTextView(view_colors("light"), left_path=l, right_path=r, scratch_dir=d)
+    v = TextCompareSession(view_colors("light"), SideSource.blank(""), SideSource.blank(""))
     w._add_session(v)
     w._update_action_context()
     assert not w.act_reload.isEnabled()
+    assert not v.can_reload
+    # 但含 file/clipboard 侧的编辑器会话可重载
+    v2 = TextCompareSession(view_colors("light"), SideSource.clipboard("x"), SideSource.blank(""))
+    assert v2.can_reload
     v.cleanup()
+    v2.cleanup()
 
 
 def test_reload_actions_and_shortcuts_installed(qapp):

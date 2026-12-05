@@ -1,6 +1,7 @@
 import time
 
 from twinscope.gui import main_window as mw
+from twinscope.gui.session import SessionKind, SideSource
 
 
 def _wait_until(pred, qapp, timeout_s: float = 10.0) -> None:
@@ -61,33 +62,41 @@ def test_text_session_via_dialog_sources(qapp, tmp_path):
     l.write_text("one\ntwo\n", encoding="utf-8")
     r.write_text("one\n2\n", encoding="utf-8")
     w = mw.MainWindow()
-    w._create_text_session(("file", str(l)), ("file", str(r)))
+    w._create_text_session(SideSource.file(str(l)), SideSource.file(str(r)), kind=SessionKind.TEXT)
     _wait_until(lambda: w._sessions and w._sessions[0].text_view.left.result is not None, qapp)
     assert w._sessions[0].text_view.left.result.diff_lines == 2
 
 
-def test_text_session_clipboard_source(qapp, tmp_path):
+def test_text_compare_clipboard_source_editor_route(qapp, tmp_path):
+    """10A:file+clipboard → TEXT_COMPARE 编辑器视图(文件侧只读预填,预填即算)。"""
     from PySide6.QtWidgets import QApplication
 
     tmp = tmp_path / "a.txt"
     tmp.write_text("hello world\n", encoding="utf-8")
     QApplication.clipboard().setText("hello brave world")
     w = mw.MainWindow()
-    w._create_text_session(("file", str(tmp)), ("clipboard", "hello brave world"))
-    _wait_until(lambda: w._sessions and w._sessions[0].text_view.left.result is not None, qapp)
-    assert w._sessions[0].text_view.left.result.diff_lines == 2
+    w._create_text_session(SideSource.file(str(tmp)), SideSource.clipboard("hello brave world"))
+    assert len(w._sessions) == 1
+    s = w._sessions[0]
+    assert s.kind is SessionKind.TEXT_COMPARE
+    assert s.editor_view is not None and s.text_view is None
+    assert s.editor_view.left_edit.isReadOnly()
+    assert s.editor_view.left_edit.toPlainText() == "hello world\n"
+    assert not s.editor_view.right_edit.isReadOnly()
+    assert s.editor_view.right_edit.toPlainText() == "hello brave world"
+    assert "1" in s.editor_view.stats_label.text()  # 预填即算:1 个差异块
 
 
 def test_stale_generation_results_ignored(qapp, tmp_path):
     from twinscope.core.diff.engine import compare
     from twinscope.core.rules.ruleset import BUILT_IN
-    from twinscope.gui.session import TextSession
+    from twinscope.gui.session import TextCompareSession
     from twinscope.gui.theme import view_colors
 
     w = mw.MainWindow()
     stale = compare("x\n", "y\n", BUILT_IN["default"])
     w._generation = 5
-    s = TextSession(view_colors("light"))
+    s = TextCompareSession(view_colors("light"), SideSource.file("a"), SideSource.file("b"))
     w._add_session(s)
     w._text_done(stale, 3, s)  # 过期代数 → 忽略
     assert s.text_view.left.result is None
@@ -106,7 +115,7 @@ def test_binary_rejected(qapp, tmp_path, monkeypatch):
     txt = tmp_path / "y.txt"
     txt.write_text("t", encoding="utf-8")
     w = mw.MainWindow()
-    w._create_text_session(("file", str(binf)), ("file", str(txt)))
+    w._create_text_session(SideSource.file(str(binf)), SideSource.file(str(txt)), kind=SessionKind.TEXT)
     _wait_until(lambda: "title" in shown, qapp)
 
 

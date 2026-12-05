@@ -1,4 +1,9 @@
-"""空白文本会话:双 QPlainTextEdit + 300ms 防抖实时 diff + 另存为(一期规格 §4.1)。"""
+"""文本比较编辑器视图(10A 由一期空白文本视图泛化):双 QPlainTextEdit + 300ms 防抖实时 diff。
+
+每侧载荷 (editable, initial_text):file 侧 (False, 文件内容, 只读);clipboard/blank (True, 快照|"")。
+中央差异统计 + 每侧「另存为…」保留;scratch 临时文件由会话层(TextCompareSession)持有与清理,
+本视图不再经管临时文件。
+"""
 from __future__ import annotations
 
 import os
@@ -15,20 +20,25 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from ..app.scratch import cleanup_scratch
 from ..core.diff.engine import compare
-from ..core.rules.ruleset import BUILT_IN
+from ..core.rules.ruleset import BUILT_IN, RuleSet
 from .session import SessionKind, SessionView
 from .theme import ViewColors
 
 
-class BlankTextView(SessionView):
-    def __init__(self, colors: ViewColors, left_path: str, right_path: str, scratch_dir: str) -> None:
-        super().__init__(SessionKind.BLANK_TEXT, "空白文本")
+class TextEditorView(SessionView):
+    def __init__(
+        self,
+        colors: ViewColors,
+        left_payload: tuple[bool, str] = (True, ""),
+        right_payload: tuple[bool, str] = (True, ""),
+        *,
+        rules: RuleSet | None = None,
+        title: str = "文本比较",
+    ) -> None:
+        super().__init__(SessionKind.TEXT_COMPARE, title)
         self._colors = colors
-        self.left_path = left_path
-        self.right_path = right_path
-        self.scratch_dir = scratch_dir
+        self._rules = rules if rules is not None else BUILT_IN["default"]
 
         self.left_edit = QPlainTextEdit()
         self.right_edit = QPlainTextEdit()
@@ -40,6 +50,12 @@ class BlankTextView(SessionView):
             edit.setPlaceholderText("在此键入或粘贴文本")
             # 关闭自动换行:两侧行号行位保持一致,逐行高亮才能左右对应
             edit.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+            # 拖放由会话层统一处理(半区判定/确认换源),编辑器不得吞掉文件拖入
+            edit.setAcceptDrops(False)
+        for edit, payload in ((self.left_edit, left_payload), (self.right_edit, right_payload)):
+            editable, text = payload
+            edit.setReadOnly(not editable)
+            edit.setPlainText(text)
         self.stats_label = QLabel("键入后自动比较")
         save_l = QPushButton("左另存为…")
         save_r = QPushButton("右另存为…")
@@ -63,10 +79,19 @@ class BlankTextView(SessionView):
         self._debounce.timeout.connect(self._recompute)
         self.left_edit.textChanged.connect(self._debounce.start)
         self.right_edit.textChanged.connect(self._debounce.start)
+        if left_payload[1] or right_payload[1]:
+            self._recompute()  # 预填即算;双空白保持「键入后自动比较」初值
+
+    def set_side_text(self, side: str, text: str, editable: bool | None = None) -> None:
+        """换源/重载:替换该侧内容(setPlainText 触发 textChanged → 防抖重算)。"""
+        edit = self.left_edit if side == "left" else self.right_edit
+        if editable is not None:
+            edit.setReadOnly(not editable)
+        edit.setPlainText(text)
 
     def _recompute(self) -> None:
         result = compare(
-            self.left_edit.toPlainText(), self.right_edit.toPlainText(), BUILT_IN["default"]
+            self.left_edit.toPlainText(), self.right_edit.toPlainText(), self._rules
         )
         if result.identical:
             self.stats_label.setText("两侧文本相同")
@@ -116,9 +141,6 @@ class BlankTextView(SessionView):
         with open(path, "w", encoding="utf-8", newline="") as f:
             f.write(edit.toPlainText())
         self.statusMessage.emit(f"已保存:{path}")
-
-    def cleanup(self) -> None:
-        cleanup_scratch(self.scratch_dir)
 
     def set_font(self, family: str, size: int) -> None:
         for edit in (self.left_edit, self.right_edit):

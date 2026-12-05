@@ -49,16 +49,16 @@ def test_folder_session_creates_tab(qapp, tmp_path):
     assert cur is not None and cur.can_filter
 
 
-def test_clip_card_cancel_creates_no_session(qapp, monkeypatch):
+def test_compare_card_cancel_creates_no_session(qapp, monkeypatch):
     from PySide6.QtWidgets import QDialog
 
-    from twinscope.gui.setup_dialogs import ClipSetupDialog
+    from twinscope.gui.setup_dialogs import TextCompareSetupDialog
 
     monkeypatch.setattr(
-        ClipSetupDialog, "exec", lambda self, *a, **k: QDialog.DialogCode.Rejected
+        TextCompareSetupDialog, "exec", lambda self, *a, **k: QDialog.DialogCode.Rejected
     )
     w = mw.MainWindow()
-    w._on_card("clip")  # Task 6 起:模态 setup;取消 → 不创建会话
+    w._on_card("compare")  # 模态 setup;取消 → 不创建会话
     assert w._sessions == []
 
 

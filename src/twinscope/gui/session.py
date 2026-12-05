@@ -1,23 +1,62 @@
-"""会话抽象:SessionKind/SessionView 基类与文件夹、文本两种具体会话容器(一期规格 §3)。"""
+"""会话抽象:SessionKind/SideSource/渲染路由与各会话容器(一期规格 §3 + 10A 会话模型修订)。
+
+10A 修订:文件比较(TEXT)= 两侧真实文件(含文件夹下钻);文本比较(TEXT_COMPARE)=
+每侧来源三选一(文件/粘贴板/空白),按 is_rich_route 自动选富视图或编辑器视图。
+一期 BLANK_TEXT / FILE_CLIP 移除,能力并入 TEXT_COMPARE。
+"""
 from __future__ import annotations
 
 import os
 from enum import Enum
+from typing import TYPE_CHECKING, NamedTuple
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
+from ..app.loader import load_text_side
+from ..app.scratch import cleanup_scratch
+from ..core.types import DiffOptions
 from .folder_view import FolderView
 from .text_view import TextCompareView
 from .theme import ViewColors
 
+if TYPE_CHECKING:
+    from .blank_text_view import TextEditorView
+
 
 class SessionKind(Enum):
     FOLDER = "folder"
-    TEXT = "text"
-    BLANK_TEXT = "blank_text"
-    FILE_CLIP = "file_clip"
+    TEXT = "text"  # 文件比较:两侧真实文件(含文件夹下钻会话)
+    TEXT_COMPARE = "text_compare"  # 文本比较:每侧来源三选一(文件/粘贴板/空白)
     IMAGE = "image"
+
+
+class SideSource(NamedTuple):
+    """一侧来源:kind ∈ {file, clipboard, blank}。
+
+    file → value=真实文件路径;clipboard → value=接受时快照文本;blank → value=scratch 路径。
+    二元组形态与旧 ("file", path)/("clipboard", text) 参数兼容([0]/[1] 取用不变)。
+    """
+
+    kind: str
+    value: str = ""
+
+    @classmethod
+    def file(cls, path: str) -> SideSource:
+        return cls("file", path)
+
+    @classmethod
+    def clipboard(cls, text: str) -> SideSource:
+        return cls("clipboard", text)
+
+    @classmethod
+    def blank(cls, scratch_path: str) -> SideSource:
+        return cls("blank", scratch_path)
+
+
+def is_rich_route(l_src: SideSource, r_src: SideSource) -> bool:
+    """渲染路由纯函数:双文件 → 富视图;任一侧 clipboard/blank → 编辑器视图。"""
+    return l_src.kind == "file" and r_src.kind == "file"
 
 
 class SessionView(QWidget):
@@ -28,6 +67,8 @@ class SessionView(QWidget):
     can_diff_nav = False
     can_filter = False
     can_reload = False
+    # 构造期(信号未接线)产生的状态提示暂存;主窗口接线后补发一次
+    pending_status: str | None = None
 
     def __init__(self, kind: SessionKind, title: str) -> None:
         super().__init__()
@@ -42,6 +83,11 @@ class SessionView(QWidget):
 
     def cleanup(self) -> None:
         """tab 关闭钩子(如 scratch 清理);默认 no-op。"""
+
+    def report_status(self, msg: str) -> None:
+        """状态提示:构造期先暂存(pending_status),接线后由主窗口补发。"""
+        self.pending_status = msg
+        self.statusMessage.emit(msg)
 
 
 class FolderSession(SessionView):
@@ -136,57 +182,202 @@ class FolderSession(SessionView):
         ev.acceptProposedAction()
 
 
-class TextSession(SessionView):
-    """文本/文件对比会话:持有 TextCompareView 与载入参数(供重载)。"""
+class TextCompareSession(SessionView):
+    """文本比较会话(TEXT_COMPARE 三源)/ 文件比较会话(TEXT 双文件,含下钻)。
 
-    can_diff_nav = True
-    can_reload = True
+    渲染路由 is_rich_route:双 file → TextCompareView(worker 重比,支持差异导航);
+    任一侧 clipboard/blank → TextEditorView(视图内 300ms 防抖实时 diff)。
+    blank 侧背后是 scratch 临时文件,由本会话持有并在关闭/该侧换源时清理。
+    """
 
     def __init__(
         self,
         colors: ViewColors,
-        kind: SessionKind = SessionKind.TEXT,
+        l_src: SideSource,
+        r_src: SideSource,
+        *,
+        kind: SessionKind = SessionKind.TEXT_COMPARE,
         title: str = "",
+        rules=None,
+        opt: DiffOptions | None = None,
     ) -> None:
-        super().__init__(kind, title or "文本比较")
-        self.text_view = TextCompareView(colors, self)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(self.text_view)
-        self.text_view.status_message.connect(self.statusMessage)
-        # 载入参数:src = ("file", path) | ("clipboard", 建会话时捕获的文本);供重载(rerun/reload)
-        self.params: tuple | None = None
-        # 拖放接线钩子(Task 9):handle_drop 改参数后由主窗口负责重载
+        super().__init__(kind, title)
+        self._colors = colors
+        self.l_src = l_src
+        self.r_src = r_src
+        self.opt = opt if opt is not None else DiffOptions()
+        self.rules = rules  # 富视图 worker 规则;编辑器路由视图内同规则实时 diff
+        self.text_view: TextCompareView | None = None
+        self.editor_view: TextEditorView | None = None
+        # blank 侧 scratch 目录(按侧记;blank 的 value 即 scratch 文件路径)
+        self._scratch_dirs: dict[str, str] = {}
+        for side, src in (("left", l_src), ("right", r_src)):
+            if src.kind == "blank" and src.value:
+                self._scratch_dirs[side] = os.path.dirname(src.value)
+        # 拖放接线钩子:handle_drop 换源后由主窗口负责重比/状态提示
         self._drop_handler = None
+        # TEXT_COMPARE 换文件来源前的确认钩子(「切换该侧来源为文件?」),主窗口注入
+        self._confirm_switch = None
         self.setAcceptDrops(True)
+        self._build_view()
 
+    # ---- 渲染路由 ----
+    @property
+    def is_rich(self) -> bool:
+        return is_rich_route(self.l_src, self.r_src)
+
+    @property
+    def can_diff_nav(self) -> bool:
+        return self.text_view is not None
+
+    @property
+    def can_reload(self) -> bool:
+        if self.text_view is not None:
+            return True  # 富视图:worker 按参数重比
+        # 编辑器视图:含 file/clipboard 侧才有重载语义(双空白 = 内容即所见)
+        return any(s.kind in ("file", "clipboard") for s in (self.l_src, self.r_src))
+
+    def _build_view(self) -> None:
+        lay = self.layout()
+        if lay is None:
+            lay = QVBoxLayout(self)
+            lay.setContentsMargins(0, 0, 0, 0)
+        old = getattr(self, "_view", None)
+        if old is not None:
+            lay.removeWidget(old)
+            old.deleteLater()
+        if self.is_rich:
+            self.editor_view = None
+            self.text_view = TextCompareView(self._colors, self)
+            self.text_view.status_message.connect(self.statusMessage)
+            self._view = self.text_view
+        else:
+            # 延迟导入:blank_text_view 反向依赖 SessionView,避免循环(同 path_row 模式)
+            from .blank_text_view import TextEditorView
+
+            self.text_view = None
+            self.editor_view = TextEditorView(
+                self._colors, self._payload("left"), self._payload("right"), rules=self.rules
+            )
+            self.editor_view.statusMessage.connect(self.statusMessage)
+            self._view = self.editor_view
+        lay.addWidget(self._view)
+
+    def _side_src(self, side: str) -> SideSource:
+        return self.l_src if side == "left" else self.r_src
+
+    def _set_side_src(self, side: str, src: SideSource) -> None:
+        if side == "left":
+            self.l_src = src
+        else:
+            self.r_src = src
+
+    def _payload(self, side: str) -> tuple[bool, str]:
+        """编辑器视图载荷 (editable, initial_text):file 侧 (False, 内容);clipboard/blank (True, 快照|"")。"""
+        src = self._side_src(side)
+        if src.kind == "file":
+            return (False, self._read_file(src.value) or "")
+        if src.kind == "clipboard":
+            return (True, src.value or "")
+        return (True, "")
+
+    def _read_file(self, path: str) -> str | None:
+        """loader 护栏读文件;失败(None)仅状态栏提示,调用方保留原内容。"""
+        try:
+            text, _enc = load_text_side(path, self.opt)
+            return text
+        except Exception as exc:  # noqa: BLE001 — 任何装载失败(大小/二进制/IO)均按状态提示降级
+            self.report_status(f"读取失败:{exc}")
+            return None
+
+    # ---- 结果与外观 ----
     def set_result(self, result) -> None:
-        self.text_view.set_result(result)
+        if self.text_view is not None:
+            self.text_view.set_result(result)
 
     def jump_diff(self, direction: int) -> int | None:
+        if self.text_view is None:
+            return None
         return self.text_view.jump_diff(direction)
 
     def copy_selection(self) -> str:
+        if self.text_view is None:
+            return ""
         return self.text_view.copy_selection()
 
     def set_font(self, family: str, size: int) -> None:
-        self.text_view.set_font(family, size)
+        if self._view is not None:
+            self._view.set_font(family, size)
 
-    # ---- 拖放(Task 9):拖入文件 → 该半区换源并由主窗口重载;文件夹 → 不支持 ----
+    # ---- 重载(F5):file 侧重读(loader 护栏);clipboard 侧重取剪贴板并替换内容;blank no-op ----
+    def reload(self, side: str = "both") -> None:
+        for s in (("left", "right") if side == "both" else (side,)):
+            self._reload_side(s)
+        if self.text_view is not None:
+            self.rerunRequested.emit()  # 富视图:worker 重比(file 侧经 loader 自然重读)
+
+    def _reload_side(self, side: str) -> None:
+        src = self._side_src(side)
+        if src.kind == "clipboard":
+            self._set_side_src(side, SideSource.clipboard(QApplication.clipboard().text()))
+            if self.editor_view is not None:
+                self.editor_view.set_side_text(side, self._side_src(side).value)
+        elif src.kind == "file" and self.editor_view is not None:
+            text = self._read_file(src.value)
+            if text is not None:
+                self.editor_view.set_side_text(side, text)  # 失败保留原内容(仅状态栏提示)
+        # blank 侧:无重载语义(内容即所见);富视图 file 侧由 worker 经 loader 重读
+
+    # ---- 拖放:文件 → 该半区换源;文件夹 → 不支持 ----
     def set_drop_handler(self, handler) -> None:
-        """主窗口注入:handle_drop 改参数后由主窗口负责重载。"""
+        """主窗口注入:handle_drop 换源后由主窗口负责重比与状态提示。"""
         self._drop_handler = handler
+
+    def set_confirm_switch(self, hook) -> None:
+        """主窗口注入:TEXT_COMPARE 换文件来源前的确认(「切换该侧来源为文件?」)。"""
+        self._confirm_switch = hook
 
     def handle_drop(self, path: str, side: str) -> str:
         if not os.path.isfile(path):
             return "hint-folder-only"
-        src = ("file", path)
-        l_src, r_src, opt, rules = self.params
-        self.params = (src if side == "left" else l_src,
-                       src if side == "right" else r_src, opt, rules)
-        if self._drop_handler is not None:
-            self._drop_handler(side, src)
+        if self.kind is SessionKind.TEXT:
+            # 文件比较:拖放 = 该侧重载文件(现行行为)
+            self._set_side_src(side, SideSource.file(path))
+            self._after_source_change(side, path)
+            return "ok-text"
+        # 文本比较:确认「切换该侧来源为文件?」→ 是 → 该侧变 file 来源重比较
+        if self._confirm_switch is not None and not self._confirm_switch(side, path):
+            return "declined-text"
+        old = self._side_src(side)
+        self._set_side_src(side, SideSource.file(path))
+        if old.kind == "blank":
+            self._discard_side_scratch(side)  # 被替换的空白侧 scratch 立即清理
+        if self.is_rich and self.editor_view is not None:
+            self._build_view()  # 双文件 → 升级富视图(旧编辑器废弃)
+        elif self.editor_view is not None:
+            text = self._read_file(path)
+            if text is not None:
+                self.editor_view.set_side_text(side, text, editable=False)
+        self._after_source_change(side, path)
         return "ok-text"
+
+    def _after_source_change(self, side: str, path: str) -> None:
+        if self._drop_handler is not None:
+            self._drop_handler(side, path)
+        else:
+            self.rerunRequested.emit()  # 未接线(单元测试)时的兜底
+
+    def _discard_side_scratch(self, side: str) -> None:
+        d = self._scratch_dirs.pop(side, None)
+        if d is not None and not cleanup_scratch(d):
+            self.report_status("清理临时文件失败")
+
+    def cleanup(self) -> None:
+        """tab 关闭:清理 blank 侧 scratch;失败仅状态栏提示。"""
+        for d in list(self._scratch_dirs.values()):
+            if not cleanup_scratch(d):
+                self.report_status("清理临时文件失败")
+        self._scratch_dirs.clear()
 
     def dragEnterEvent(self, ev) -> None:
         if ev.mimeData().hasUrls():
@@ -200,8 +391,9 @@ class TextSession(SessionView):
         if not paths:
             return
         result = self.handle_drop(paths[0], side_at_x(self.width(), ev.position().toPoint().x()))
-        if result == "ok-text":
-            pass  # 状态提示由主窗口 _on_text_side_dropped 发出(「已载入拖放文件到…」)
+        if result == "declined-text":
+            self.statusMessage.emit("已取消切换来源")
         elif result == "hint-folder-only":
             self.statusMessage.emit("此处仅支持拖入文件")
+        # ok-text:状态提示由主窗口 _on_text_side_dropped 发出(「已载入拖放文件到…」)
         ev.acceptProposedAction()
