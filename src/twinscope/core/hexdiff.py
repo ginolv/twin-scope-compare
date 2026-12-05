@@ -58,10 +58,10 @@ class HexFileReader:
 
     def read_chunk(self, offset: int, length: int) -> bytes:
         """读 [offset, offset+length) ∩ [0, size);聚合自缓存块,缺块才物理读。"""
-        if length <= 0:
-            return b""
         if offset < 0 or offset >= self._size:
             raise IndexError(f"offset 越界: {offset}")
+        if length <= 0:
+            return b""
         end = min(offset + length, self._size)
         b0 = offset // self._bs
         b1 = (end - 1) // self._bs
@@ -151,7 +151,13 @@ class HexRowMapping:
 
 @dataclass
 class HexDiffResult:
-    """整段 diff 结果 + 惰性行物化(持有两侧 reader;视图用毕 close)。"""
+    """整段 diff 结果 + 惰性行物化(持有两侧 reader;视图用毕 close)。
+
+    网格行数契约:total_rows == len(mapping) >= max(两文件行数)——混合删+插文件的
+    网格比任一单侧都高(如 a=[A,B,C] vs b=[X,C,Y,Z] → 5 行 > max(3,4),多出的行即
+    网格必需的单侧填充)。hex 视图(及一切消费方)网格行数必须取 len(mapping),
+    不得用 max(两侧行数) 自算,否则行号错位。
+    """
 
     mapping: list[HexRowMapping]
     byte_spans: dict[int, frozenset[int]]  # 屏行 → 差异字节下标(changed 行)
@@ -166,6 +172,7 @@ class HexDiffResult:
 
     @property
     def total_rows(self) -> int:
+        """网格行数 = len(mapping) ≥ max(两侧行数);视图网格以此为准(见类 docstring)。"""
         return len(self.mapping)
 
     @property
@@ -223,12 +230,16 @@ def diff_hex(
 
     熔断(D > max_d)→ 整块替换回退(-全 a 行/+全 b 行,配对段按字节判
     changed/same,余量单侧)。返回的 HexDiffResult 持有两侧已打开的 reader
-    (惰性物化行 bytes),调用方用毕 close();异常路径自动关闭。
+    (惰性物化行 bytes),调用方用毕 close();reader 打开失败或后续异常均
+    确定性关闭已打开者(构造在 try 内,非等 GC)。
     """
     if token is not None:
         token.check()
-    ra, rb = HexFileReader(a_path), HexFileReader(b_path)
+    ra: HexFileReader | None = None
+    rb: HexFileReader | None = None
     try:
+        ra = HexFileReader(a_path)
+        rb = HexFileReader(b_path)
         pool = _RowIds()
         ai = _read_ids(ra, row_count(ra.size()), pool, token)
         bi = _read_ids(rb, row_count(rb.size()), pool, token)
@@ -241,8 +252,10 @@ def diff_hex(
                 runs.append(("+", len(bi)))
         return _build(ra, rb, runs)
     except BaseException:
-        ra.close()
-        rb.close()
+        if ra is not None:
+            ra.close()
+        if rb is not None:
+            rb.close()
         raise
 
 

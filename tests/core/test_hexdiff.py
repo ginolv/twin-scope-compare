@@ -6,6 +6,7 @@ import random
 
 import pytest
 
+from twinscope.core import hexdiff as hx
 from twinscope.core.hexdiff import (
     HexFileReader,
     diff_hex,
@@ -243,6 +244,11 @@ def test_reader_clamps_length_at_eof_and_zero(tmp_path):
         assert r.read_chunk(0, 0) == b""
         with pytest.raises(IndexError):
             r.read_chunk(20, 1)  # offset 越界
+        # offset 校验先于 length<=0 早退:(-1, 0) 与 (-1, 4) 同语义抛 IndexError
+        with pytest.raises(IndexError):
+            r.read_chunk(-1, 0)
+        with pytest.raises(IndexError):
+            r.read_chunk(-1, 4)
     finally:
         r.close()
 
@@ -294,3 +300,111 @@ def test_empty_vs_content_all_right_only(tmp_path):
         assert r2.tail == ("removed", 5)
     finally:
         r2.close()
+
+
+# ---- ⑬ close 后句柄契约:惰性行物化与 read_chunk 均抛 ValueError ----
+
+def test_closed_result_raises_on_lazy_access(tmp_path):
+    data = bytes(range(32))
+    a = _mkfile(tmp_path, "a.bin", data)
+    b = _mkfile(tmp_path, "b.bin", data)
+    r = diff_hex(a, b)
+    assert r.mapping[0].a == data[:16]  # close 前可物化
+    r.close()
+    with pytest.raises(ValueError):
+        r.mapping[0].a  # 惰性属性走已关闭 reader
+    with pytest.raises(ValueError):
+        r.mapping[0].b
+    with pytest.raises(ValueError):
+        r.reader_a.read_chunk(0, 16)
+
+
+# ---- ⑭ diff_hex 打开失败路径:已打开 reader 确定性关闭(非等 GC) ----
+
+def test_diff_hex_open_failure_closes_opened_reader(tmp_path, monkeypatch):
+    a = _mkfile(tmp_path, "a.bin", b"\x00" * 16)
+    made = []
+    real = hx.HexFileReader
+
+    class SpyReader(real):
+        def __init__(self, path, *args, **kwargs):
+            super().__init__(path, *args, **kwargs)
+            made.append(self)  # 强引用持有:GC 无法掩盖泄漏
+
+    monkeypatch.setattr(hx, "HexFileReader", SpyReader)
+    with pytest.raises(FileNotFoundError):
+        hx.diff_hex(a, str(tmp_path / "missing.bin"))
+    assert len(made) == 1  # 仅 a 侧构造成功(b 侧路径不存在)
+    with pytest.raises(ValueError):
+        made[0].read_chunk(0, 1)  # 已打开的 ra 已确定性关闭
+
+
+# ---- ⑮ 种子化属性测试:30 组随机文件对不变量 ----
+
+def _tail_run(mapping):
+    """映射末尾连续同侧单侧区 → (行数, 侧, 区首行);无 → (0, None, None)。"""
+    run = 0
+    side = None
+    for m in reversed(mapping):
+        if m.kind not in ("left_only", "right_only") or (side is not None and m.kind != side):
+            break
+        side = m.kind
+        run += 1
+    return run, side, (mapping[len(mapping) - run] if run else None)
+
+
+def test_seeded_property_invariants(tmp_path):
+    """random.Random(7) 30 组小文件对(含空/短行/不等长/变异/全同):
+    行号守恒(两侧各自行号恰一次升序)、byte_spans ⊆ changed 屏行、
+    tail ⇔ 末尾单侧区且字节数精确、total_rows == len(mapping) ≥ max(两侧行数)、
+    identical == (字节相等)。"""
+    rnd = random.Random(7)
+    for t in range(30):
+        mode = rnd.choice(("mutate", "mutate", "random", "same", "empty"))
+        a_bytes = rnd.randbytes(rnd.randrange(0, 160))
+        if mode == "mutate":
+            bb = bytearray(a_bytes)
+            for _ in range(rnd.randrange(1, 8)):
+                op = rnd.choice(("ins", "del", "flip"))
+                if op == "ins":
+                    bb.insert(rnd.randrange(len(bb) + 1), rnd.randrange(256))
+                elif bb:
+                    if op == "del":
+                        del bb[rnd.randrange(len(bb))]
+                    else:
+                        bb[rnd.randrange(len(bb))] ^= 0xFF
+            b_bytes = bytes(bb)
+        elif mode == "random":
+            b_bytes = rnd.randbytes(rnd.randrange(0, 160))
+        elif mode == "same":
+            b_bytes = bytes(a_bytes)
+        else:
+            b_bytes = b""
+        pa = _mkfile(tmp_path, f"pa{t}.bin", a_bytes)
+        pb = _mkfile(tmp_path, f"pb{t}.bin", b_bytes)
+        r = diff_hex(pa, pb)
+        try:
+            na, nb = row_count(len(a_bytes)), row_count(len(b_bytes))
+            assert r.total_rows == len(r.mapping)
+            assert r.total_rows >= max(na, nb)  # 混合删+插时网格比任一单侧高
+            # 行号守恒:两侧各自行号在 mapping 中恰出现一次(随行升序、无遗漏)
+            assert [m.a_idx for m in r.mapping if m.a_idx is not None] == list(range(na))
+            assert [m.b_idx for m in r.mapping if m.b_idx is not None] == list(range(nb))
+            # byte_spans 键 ⊆ changed 屏行,且与 changed 计数一致
+            changed_rows = {i for i, m in enumerate(r.mapping) if m.kind == "changed"}
+            assert set(r.byte_spans) <= changed_rows
+            assert r.changed == len(r.byte_spans)
+            assert r.same + r.changed + r.added + r.removed == r.total_rows
+            assert r.identical == (a_bytes == b_bytes)
+            # tail ⇔ 末尾连续同侧单侧区;字节数 = 侧 size − 区首行起始偏移
+            run, side, first = _tail_run(r.mapping)
+            if run == 0:
+                assert r.tail is None
+            elif side == "left_only":
+                assert r.tail == ("removed", len(a_bytes) - first.a_idx * 16)
+                assert r.tail[1] > 0
+            else:
+                assert r.tail == ("added", len(b_bytes) - first.b_idx * 16)
+                assert r.tail[1] > 0
+        finally:
+            r.close()
