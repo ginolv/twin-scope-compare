@@ -427,6 +427,16 @@ def _click(grid, y: float) -> None:
     grid.mousePressEvent(ev)
 
 
+def _drag_to(grid, y: float) -> None:
+    """按住左键拖动(mouseMoveEvent;buttons=LeftButton,同真实拖选)。"""
+    ev = QMouseEvent(
+        QEvent.Type.MouseMove, QPointF(10.0, float(y)), QPointF(10.0, float(y)),
+        Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    grid.mouseMoveEvent(ev)
+
+
 def test_tail_bar_added_rendered_and_click_jumps(qapp, tmp_path):
     pa, pb = _pair(tmp_path, _DATA16, _DATA16 + b"\xab" * 10)  # 尾部追加 10 字节
     with closing(diff_hex(pa, pb)) as r:
@@ -466,3 +476,23 @@ def test_tail_bar_removed_and_no_tail_cases(qapp, tmp_path):
         assert v.grid.verticalScrollBar().maximum() == r2.total_rows - 1  # 滚动域不含标注条
         _click(v.grid, 2)  # 无标注条时点击即普通行选区,不异常
         assert v.grid.selection() == (0, 0)
+
+
+def test_drag_over_tail_bar_row_clamps_selection(qapp, tmp_path):
+    """拖选端点压在尾部标注条行(= total_rows)→ 钳到末数据行(press 同款守卫)。
+
+    回归:mouseMoveEvent 把未钳制行写入 _sel → _sel=(a, total_rows) →
+    copy_as_c_array 走 _row_data(total_rows)=mapping[total_rows] IndexError
+    (其 except 只接 ValueError)。
+    """
+    pa, pb = _pair(tmp_path, _DATA16, _DATA16 + b"\xab" * 10)  # 2 数据行 + 尾条
+    with closing(diff_hex(pa, pb)) as r:
+        v = _view()
+        v.set_result(r)
+        g = v.grid
+        assert g.tail_row() == r.total_rows == 2  # 前置:确有尾部标注条行
+        _click(g, 2)  # 按下:有效数据行 0(锚)
+        assert g.selection() == (0, 0)
+        _drag_to(g, r.total_rows * g.line_height + 2)  # 拖到尾部标注条行
+        assert g.selection() == (0, r.total_rows - 1)  # 端点钳到末数据行
+        assert v.copy_as_c_array()  # 不抛 IndexError:选区行域全为有效数据行

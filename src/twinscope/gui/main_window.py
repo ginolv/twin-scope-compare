@@ -907,6 +907,9 @@ class MainWindow(QMainWindow):
 
     def _hex_done(self, result, gen: int, session: HexSession) -> None:
         if gen != self._generation or session not in self._sessions:
+            # 迟到结果被守卫拒绝(tab 已关 / 僵尸 gen 失配):结果持两侧 reader,
+            # 不会再经 set_result 换新被关 → 拒绝路径必须自行 close(否则句柄泄漏)
+            result.close()
             return
         # 会话先 close 旧结果再换新(hex reader 生命周期契约,HexSession.set_result 单点承担)
         session.set_result(result)

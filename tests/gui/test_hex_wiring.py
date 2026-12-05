@@ -8,11 +8,18 @@ import os
 import pytest
 from PySide6.QtWidgets import QDialog, QMessageBox
 
+from twinscope.core.hexdiff import diff_hex
 from twinscope.gui import main_window as mw
 from twinscope.gui.home import CARDS, HomeWidget
 from twinscope.gui.session import HexSession, SessionKind, SideSource
 from twinscope.gui.setup_dialogs import HexSetupDialog
-from tests.gui.helpers import stub_dialog, stub_question, two_files, wait_until
+from tests.gui.helpers import (
+    FakeWorker,
+    stub_dialog,
+    stub_question,
+    two_files,
+    wait_until,
+)
 
 _DATA16 = bytes(range(16))
 
@@ -255,6 +262,45 @@ def test_cleanup_closes_current_result(qapp, tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         _ = r.mapping[0].a  # 关闭 tab → 会话 cleanup → reader 关闭
     assert s not in w._sessions
+
+
+# ---- 迟到结果守卫拒绝路径必须 close(结果持两侧 reader,拒绝路径无人代关) ----
+
+def test_late_hex_result_after_tab_close_is_closed(qapp, tmp_path, monkeypatch):
+    """比较在飞时关闭 tab → 迟到 done 落地被成员资格守卫拒绝,结果必须 close。
+
+    回归:_HexDiffResult._res ↔ mapping 引用环使引用计数无法回收,拒绝路径
+    不 close 则两侧 reader 句柄泄漏(Windows 源文件锁到循环 GC)。
+    """
+    lp, rp = _two_bins(tmp_path)
+    _stub_hex_dialog(monkeypatch, lp, rp)
+    monkeypatch.setattr(mw, "Worker", FakeWorker)  # 不发真线程:done 由测试手动投递
+    w = mw.MainWindow()
+    w._on_card("hex")
+    s = w._sessions[0]
+    gen = w._generation  # _run_hex_session 启动时自增的代数(迟到结果携带)
+    r = diff_hex(lp, rp)  # 真实结果(持两侧 reader)
+    w._close_session(w.tabs.indexOf(s))  # 比较在飞:会话先出 _sessions
+    assert s not in w._sessions
+    w._hex_done(r, gen, s)  # 迟到 done:成员资格守卫拒绝
+    assert s.result is None  # 拒绝路径不落地会话
+    with pytest.raises(ValueError):
+        _ = r.mapping[0].a  # 拒绝路径已 close:reader 释放(泄漏回归锁定)
+
+
+def test_stale_generation_hex_result_is_closed(qapp, tmp_path, monkeypatch):
+    """gen 失配拒绝路径(僵尸 worker 等待超时后的迟到 done)同样必须 close。"""
+    lp, rp = _two_bins(tmp_path)
+    _stub_hex_dialog(monkeypatch, lp, rp)
+    w = mw.MainWindow()
+    w._on_card("hex")
+    s = w._sessions[0]
+    wait_until(lambda: s.result is not None, qapp)
+    r = diff_hex(lp, rp)
+    w._hex_done(r, w._generation - 1, s)  # 旧代数结果迟到:gen 失配守卫拒绝
+    assert s.result is not r  # 陈旧结果未落地会话
+    with pytest.raises(ValueError):
+        _ = r.mapping[0].a  # 拒绝路径已 close
 
 
 # ---- 大文件确认(200MB,复用 _big_file_confirm 阈值) ----

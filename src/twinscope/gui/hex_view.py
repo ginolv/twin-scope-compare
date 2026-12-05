@@ -444,8 +444,14 @@ class HexGridView(QAbstractScrollArea):
             self._cursor = row
 
     def mouseMoveEvent(self, ev) -> None:
-        if self._sel is not None and ev.buttons() & Qt.MouseButton.LeftButton:
-            self._sel = (self._sel[0], self._row_at_y(ev.position().toPoint().y()))
+        r = self._result
+        if self._sel is not None and r is not None \
+                and ev.buttons() & Qt.MouseButton.LeftButton:
+            # 拖选端点钳到末数据行:尾部标注条行(= total_rows)非数据行(press
+            # 同款守卫),未钳制则选区含 total_rows → copy 走 mapping 越界 IndexError
+            self._sel = (self._sel[0],
+                         min(self._row_at_y(ev.position().toPoint().y()),
+                             r.total_rows - 1))
             self.viewport().update()
 
     # ---- close 竞态降级(paint/find/copy 共用同一守卫路径) ----
