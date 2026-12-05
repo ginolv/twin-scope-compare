@@ -4,15 +4,11 @@ from twinscope.gui.session import SessionKind, SideSource
 from tests.gui.helpers import wait_until, write_tree
 
 
-def _mk(root, files: dict[str, str]):
-    write_tree(root, files)
-
-
 def test_folder_session_flow(qapp, tmp_path):
     lp = tmp_path / "l"
     rp = tmp_path / "r"
-    _mk(lp, {"a.txt": "1", "b.txt": "x"})
-    _mk(rp, {"a.txt": "1", "b.txt": "y"})
+    write_tree(lp, {"a.txt": "1", "b.txt": "x"})
+    write_tree(rp, {"a.txt": "1", "b.txt": "y"})
     w = mw.MainWindow()
     w.show()
     w._create_folder_session(str(lp), str(rp))
@@ -23,8 +19,8 @@ def test_folder_session_flow(qapp, tmp_path):
 def test_drill_down_opens_new_tab_and_keeps_folder_tab(qapp, tmp_path):
     lp = tmp_path / "l"
     rp = tmp_path / "r"
-    _mk(lp, {"d.txt": "hello world\n"})
-    _mk(rp, {"d.txt": "hello brave world\n"})
+    write_tree(lp, {"d.txt": "hello world\n"})
+    write_tree(rp, {"d.txt": "hello brave world\n"})
     w = mw.MainWindow()
     w.show()
     w._create_folder_session(str(lp), str(rp))
@@ -109,8 +105,8 @@ def test_binary_rejected(qapp, tmp_path, monkeypatch):
 def test_close_event_cleans_sessions(qapp, tmp_path):
     lp = tmp_path / "l"
     rp = tmp_path / "r"
-    _mk(lp, {"a.txt": "1"})
-    _mk(rp, {"a.txt": "1"})
+    write_tree(lp, {"a.txt": "1"})
+    write_tree(rp, {"a.txt": "1"})
     w = mw.MainWindow()
     w.show()
     w._create_folder_session(str(lp), str(rp))

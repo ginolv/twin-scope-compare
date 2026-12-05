@@ -2,15 +2,11 @@ from twinscope.gui import main_window as mw
 from tests.gui.helpers import wait_until, write_tree
 
 
-def _mk(root, files):
-    write_tree(root, files)
-
-
 def test_filter_menu_applies_to_current_folder_session(qapp, tmp_path):
     lp = tmp_path / "l"
     rp = tmp_path / "r"
-    _mk(lp, {"same.txt": "1", "diff.txt": "x"})
-    _mk(rp, {"same.txt": "1", "diff.txt": "y"})
+    write_tree(lp, {"same.txt": "1", "diff.txt": "x"})
+    write_tree(rp, {"same.txt": "1", "diff.txt": "y"})
     w = mw.MainWindow()
     w.show()
     w._create_folder_session(str(lp), str(rp))
@@ -27,8 +23,8 @@ def test_filter_menu_applies_to_current_folder_session(qapp, tmp_path):
 def test_filter_state_syncs_on_tab_change(qapp, tmp_path):
     lp = tmp_path / "l"
     rp = tmp_path / "r"
-    _mk(lp, {"a.txt": "1"})
-    _mk(rp, {"a.txt": "2"})
+    write_tree(lp, {"a.txt": "1"})
+    write_tree(rp, {"a.txt": "2"})
     w = mw.MainWindow()
     w.show()
     w._create_folder_session(str(lp), str(rp))
@@ -49,8 +45,8 @@ def test_filter_actions_disable_when_home_shown(qapp, tmp_path):
     # 真实 UI 路径:stack 切首页即同步,不手动调用 _update_action_context
     lp = tmp_path / "l"
     rp = tmp_path / "r"
-    _mk(lp, {"a.txt": "1"})
-    _mk(rp, {"a.txt": "1"})
+    write_tree(lp, {"a.txt": "1"})
+    write_tree(rp, {"a.txt": "1"})
     w = mw.MainWindow()
     w.show()
     w._create_folder_session(str(lp), str(rp))

@@ -2,7 +2,7 @@
 from twinscope.app.launch_args import LaunchError, LaunchRequest
 from twinscope.gui import main_window as mw
 from twinscope.gui.session import SessionKind, SideSource
-from tests.gui.helpers import FakeWorker, two_files, wait_until
+from tests.gui.helpers import FakeWorker, stub_dialog, two_files, wait_until
 
 
 # ---- 有效 kind 路由 ----
@@ -56,41 +56,16 @@ def test_two_same_file_paths_creates_session(qapp, tmp_path):
 
 
 def test_one_dir_opens_prefilled_folder_setup(qapp, tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QDialog
-
     d1 = tmp_path / "d1"
     d2 = tmp_path / "d2"
     d1.mkdir()
     d2.mkdir()
     created = []
-
-    class _FakeCombo:
-        def __init__(self) -> None:
-            self.text = ""
-
-        def setEditText(self, t: str) -> None:
-            self.text = t
-
-    class _StubDlg:
-        DialogCode = QDialog.DialogCode
-
-        def __init__(self, parent=None) -> None:
-            self.combo_left = _FakeCombo()
-            self.combo_right = _FakeCombo()
-            created.append(self)
-
-        def exec(self):
-            return QDialog.DialogCode.Accepted
-
-        @property
-        def left_path(self) -> str:
-            return str(d2)
-
-        @property
-        def right_path(self) -> str:
-            return str(d2)
-
-    monkeypatch.setattr(mw, "FolderSetupDialog", _StubDlg)
+    stub_dialog(
+        monkeypatch, "FolderSetupDialog",
+        {"left_path": str(d2), "right_path": str(d2)},
+        created=created, combos=("combo_left", "combo_right"),
+    )
     w = mw.MainWindow()
     w.apply_launch_request(LaunchRequest("one_dir", [str(d1)]))
     assert created and created[0].combo_left.text == str(d1)  # 预填该侧(默认左)
@@ -103,21 +78,10 @@ def test_one_dir_setup_cancel_creates_no_session(qapp, tmp_path, monkeypatch):
 
     d1 = tmp_path / "d1"
     d1.mkdir()
-
-    class _Noop:
-        def setEditText(self, t: str) -> None:
-            pass
-
-    class _StubDlg:
-        DialogCode = QDialog.DialogCode
-
-        def __init__(self, parent=None) -> None:
-            self.combo_left = self.combo_right = _Noop()
-
-        def exec(self):
-            return QDialog.DialogCode.Rejected
-
-    monkeypatch.setattr(mw, "FolderSetupDialog", _StubDlg)
+    stub_dialog(
+        monkeypatch, "FolderSetupDialog",
+        code=QDialog.DialogCode.Rejected, combos=("combo_left", "combo_right"),
+    )
     w = mw.MainWindow()
     w.apply_launch_request(LaunchRequest("one_dir", [str(d1)]))
     assert w._sessions == []

@@ -5,15 +5,11 @@ from twinscope.gui.folder_view import FolderView, format_size
 from tests.gui.helpers import write_tree
 
 
-def _mk(root, files: dict[str, str]):
-    write_tree(root, files)
-
-
 def _fixture(tmp_path):
     lp = tmp_path / "l"
     rp = tmp_path / "r"
-    _mk(lp, {"same.txt": "1", "diff.txt": "x", "sub/inner.txt": "i"})
-    _mk(rp, {"same.txt": "1", "diff.txt": "y"})  # inner.txt 仅左侧 → sub 目录聚合染色
+    write_tree(lp, {"same.txt": "1", "diff.txt": "x", "sub/inner.txt": "i"})
+    write_tree(rp, {"same.txt": "1", "diff.txt": "y"})  # inner.txt 仅左侧 → sub 目录聚合染色
     res = FolderScanner().compare(
         str(lp), str(rp), T.CompareOptions(mode=T.CompareMode.CONTENT), BUILT_IN["default"]
     )
