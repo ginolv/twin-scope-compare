@@ -33,10 +33,10 @@ def _make_session(qapp, tmp_path, monkeypatch, **kw):
     return w, w._sessions[0]
 
 
-# ---- 入口:四卡 / 菜单 ----
+# ---- 入口:第四卡 / 菜单(phase3 起共五卡,十六进制为第五卡) ----
 
 def test_cards_include_table_as_fourth(qapp):
-    assert len(CARDS) == 4
+    assert len(CARDS) == 5
     assert ("table", "表格比较", "CSV/TSV 双表逐单元格对比") in CARDS
     assert CARDS[3][0] == "table"
     home = HomeWidget()

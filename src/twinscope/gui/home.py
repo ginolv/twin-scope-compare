@@ -1,7 +1,7 @@
-"""大卡首页:四张卡(文件夹比较/文件比较/文本比较/表格比较),支持拖放(Task 9 接管 acceptDrops)。
+"""大卡首页:五张卡(文件夹比较/文件比较/文本比较/表格比较/十六进制比较),支持拖放(Task 9 接管 acceptDrops)。
 
 10A:文本/文件比较语义修订——文件比较 = 两侧真实文件;文本比较 = 每侧来源三选一。
-phase2 §5:表格比较第四卡(三方/图片比较无卡片,入口在新建会话菜单)。
+phase2 §5:表格比较第四卡;phase3 §5:十六进制比较第五卡(三方/图片比较无卡片,入口在新建会话菜单)。
 """
 from __future__ import annotations
 
@@ -13,7 +13,8 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWi
 CARDS = (("folder", "文件夹比较", "递归比较两个目录\n双击文件在新标签打开文件比较"),
          ("text", "文件比较", "并排对比两个文件的逐行差异"),
          ("compare", "文本比较", "每侧来源可选:文件 / 粘贴板 / 空白\n非全文件来源实时编辑比较"),
-         ("table", "表格比较", "CSV/TSV 双表逐单元格对比"))
+         ("table", "表格比较", "CSV/TSV 双表逐单元格对比"),
+         ("hex", "十六进制比较", "字节级网格对比\n支持大文件分块读取"))
 
 
 class HomeWidget(QWidget):

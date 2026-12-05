@@ -8,8 +8,8 @@ import random
 from contextlib import closing
 
 import pytest
-from PySide6.QtCore import QEvent, Qt
-from PySide6.QtGui import QColor, QKeyEvent, QShortcut
+from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QShortcut
 from PySide6.QtWidgets import QApplication
 
 from twinscope.core.hexdiff import diff_hex, format_c_array
@@ -414,3 +414,55 @@ def test_horizontal_scroll_translates_content(qapp, tmp_path):
         scrolled = g.viewport().grab().toImage()
         assert not scrolled.isNull()  # value>0 绘制不异常
         assert scrolled != at_rest  # 滚动真的移动了内容(非视觉 no-op)
+
+
+# ---- 11. 尾部差异标注条(phase3 T3 编排者增补②):映射末渲染 + 点击跳至尾部起点 ----
+
+def _click(grid, y: float) -> None:
+    ev = QMouseEvent(
+        QEvent.Type.MouseButtonPress, QPointF(10.0, float(y)), QPointF(10.0, float(y)),
+        Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    grid.mousePressEvent(ev)
+
+
+def test_tail_bar_added_rendered_and_click_jumps(qapp, tmp_path):
+    pa, pb = _pair(tmp_path, _DATA16, _DATA16 + b"\xab" * 10)  # 尾部追加 10 字节
+    with closing(diff_hex(pa, pb)) as r:
+        v = _view()
+        v.set_result(r)
+        assert r.tail == ("added", 10)
+        assert v.grid.tail_row() == r.total_rows == 2  # 标注条 = 映射末下一行
+        assert v.grid.tail_annotation() == "⋯ 尾部追加 10 字节 ⋯"
+        assert v.grid.verticalScrollBar().maximum() == r.total_rows  # 滚动域含标注条
+        v.grid.verticalScrollBar().setValue(v.grid.tail_row())
+        assert not v.grid.grab().isNull()  # 标注条上屏不异常
+        # 点击标注条 → 跳至尾部差异起点(行 1,行首偏移 0x10),不产生行选区
+        _click(v.grid, 2)
+        assert v.grid.first_row == 1
+        assert v.grid.mark == (1, 0)
+        assert v.grid.selection() is None
+
+
+def test_tail_bar_removed_and_no_tail_cases(qapp, tmp_path):
+    pa, pb = _pair(tmp_path, _DATA16 + b"\xcd" * 5, _DATA16, suffix="x")  # 尾部截断
+    with closing(diff_hex(pa, pb)) as r:
+        v = _view()
+        v.set_result(r)
+        assert r.tail == ("removed", 5)
+        assert v.grid.tail_annotation() == "⋯ 尾部截断 5 字节 ⋯"
+        assert v.grid.tail_row() == r.total_rows == 2
+        v.grid.verticalScrollBar().setValue(v.grid.tail_row())
+        _click(v.grid, 2)
+        assert v.grid.first_row == 1  # 尾部起点 = 左侧行 1(偏移 0x10)
+        assert v.grid.mark == (1, 0)
+    pa2, pb2 = _pair(tmp_path, _DATA16, _DATA16, suffix="y")  # 全同:无尾部标注
+    with closing(diff_hex(pa2, pb2)) as r2:
+        v.set_result(r2)
+        assert r2.tail is None
+        assert v.grid.tail_row() is None
+        assert v.grid.tail_annotation() == ""
+        assert v.grid.verticalScrollBar().maximum() == r2.total_rows - 1  # 滚动域不含标注条
+        _click(v.grid, 2)  # 无标注条时点击即普通行选区,不异常
+        assert v.grid.selection() == (0, 0)

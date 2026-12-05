@@ -33,6 +33,7 @@ class SessionKind(Enum):
     IMAGE = "image"
     TRIPLE = "triple"  # 三方文件比较:三个真实文件,左=基准(10C)
     TABLE = "table"  # 表格比较:CSV/TSV 双文件(phase2 §5)
+    HEX = "hex"  # 十六进制比较:双二进制文件(phase3 §5)
 
 
 class SideSource(NamedTuple):
@@ -791,3 +792,63 @@ class TableSession(SessionView):
     def set_font(self, family: str, size: int) -> None:
         if self.table_view is not None:
             self.table_view.set_font(family, size)
+
+
+class HexSession(SessionView):
+    """十六进制比较会话(phase3 §2/§5):params = l/r 真实文件路径(+title)。
+
+    worker 经 diff_hex 重读重比(F5 = 双侧重读重比,side 参数忽略);结果持有
+    两侧 reader(惰性物化行 bytes)——reader 生命周期契约(hex_view 模块
+    docstring):换新结果前必须先 close 旧结果(set_result 单点承担),tab 关闭
+    时 cleanup() close 当前结果;视图绝不 close。无差异导航(can_diff_nav=False)、
+    无过滤、无拖放(入口仅首页第五卡/新建菜单);不参与编辑/折叠/显示控制广播
+    (set_display_options/set_highlight_enabled 缺席 → 主窗 hasattr/isinstance
+    守卫天然跳过);recents:双路径入 "hex" 键(真实文件,重开可重现)。
+    """
+
+    can_diff_nav = False
+    can_reload = True
+
+    def __init__(self, colors: ViewColors, params: dict) -> None:
+        super().__init__(SessionKind.HEX, params.get("title", "十六进制比较"))
+        self._colors = colors
+        self.params = dict(params)
+        self.hex_view = None
+        self._result = None  # 当前 HexDiffResult(持两侧 reader;替换前先 close)
+        self._build()
+        self.setAcceptDrops(False)  # 十六进制会话不支持拖放(同表格会话)
+
+    def _build(self) -> None:
+        from .hex_view import HexCompareView
+
+        self.hex_view = HexCompareView(self._colors, self)
+        self.hex_view.status_message.connect(self.statusMessage)
+        lay = self.layout() or QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.hex_view)
+
+    # ---- 结果与 reader 生命周期(契约见类 docstring / hex_view 模块 docstring) ----
+    @property
+    def result(self):
+        return self._result
+
+    def set_result(self, result) -> None:
+        """换新结果:先 close 旧结果(先关旧再换新)再落视图;set_result(None) 即释放。"""
+        old = self._result
+        self._result = result
+        if old is not None and old is not result:
+            old.close()
+        if self.hex_view is not None:
+            self.hex_view.set_result(result)
+
+    def reload(self, side: str = "both") -> None:
+        """双侧重读重比:worker 经 diff_hex 重读文件,side 参数忽略。"""
+        self.rerunRequested.emit()
+
+    def set_font(self, family: str, size: int) -> None:
+        if self.hex_view is not None:
+            self.hex_view.set_font(family, size)
+
+    def cleanup(self) -> None:
+        """tab 关闭:close 当前 HexDiffResult(结果持两侧 reader)。"""
+        self.set_result(None)

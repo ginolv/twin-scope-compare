@@ -17,6 +17,10 @@ reader 生命周期契约(§4):视图绝不 close 结果(close 归会话);会话
 结果被 close 后视图不得再持有——此后任何 mapping 访问抛 ValueError。close 后
 迟到的 paint/find/copy 访问经 _degrade_closed 统一降级(清引用 + result_closed
 信号),不向 Qt 事件循环抛错。
+
+尾部差异标注(phase3 T3 增补):result.tail 非空时映射末渲染一条折叠条式标注
+行(「⋯ 尾部追加/截断 N 字节 ⋯」,行号 = total_rows,占一格滚动域),点击 =
+跳至尾部差异起点(首个单侧尾行的行首偏移)。
 """
 from __future__ import annotations
 
@@ -238,12 +242,47 @@ class HexGridView(QAbstractScrollArea):
         """视口顶可见屏行(滚动条即行域)。"""
         return self.verticalScrollBar().value()
 
+    # ---- 尾部差异标注(phase3 T3 增补②) ----
+    def tail_row(self) -> int | None:
+        """标注条所在屏行(= total_rows,映射末下一行);无尾部差异 → None。"""
+        if self._result is not None and self._result.tail is not None:
+            return self._result.total_rows
+        return None
+
+    def tail_annotation(self) -> str:
+        """标注条文案:「⋯ 尾部追加 N 字节 ⋯」/「⋯ 尾部截断 N 字节 ⋯」;无尾部差异 ""。"""
+        r = self._result
+        if r is None or r.tail is None:
+            return ""
+        label = "尾部追加" if r.tail[0] == "added" else "尾部截断"
+        return f"⋯ {label} {r.tail[1]} 字节 ⋯"
+
+    def tail_start_offset(self) -> int | None:
+        """尾部差异起点字节偏移(映射末连续单侧区首行的行首偏移);无 → None。"""
+        r = self._result
+        if r is None or r.tail is None or not r.mapping:
+            return None
+        want = "right_only" if r.tail[0] == "added" else "left_only"
+        cnt = 0
+        for m in reversed(r.mapping):
+            if m.kind != want:
+                break
+            cnt += 1
+        first = r.mapping[len(r.mapping) - cnt]
+        return first.b_off if want == "right_only" else first.a_off
+
+    def _grid_rows(self) -> int:
+        """滚动/绘制行域 = 数据行 + 尾部标注条(如有)。"""
+        r = self._result
+        if r is None:
+            return 0
+        return r.total_rows + (1 if r.tail is not None else 0)
+
     def _relayout(self) -> None:
         sb = self.verticalScrollBar()
         sb.setSingleStep(1)
         sb.setPageStep(max(1, self.visible_rows()))
-        total = self._result.total_rows if self._result is not None else 0
-        sb.setRange(0, max(0, total - 1))
+        sb.setRange(0, max(0, self._grid_rows() - 1))
         hsb = self.horizontalScrollBar()
         hsb.setSingleStep(max(1, int(self._cw)))
         hsb.setRange(0, max(0, self.total_width() - self.viewport().width()))
@@ -328,10 +367,10 @@ class HexGridView(QAbstractScrollArea):
 
     # ---- 选择与复制(只读) ----
     def _row_at_y(self, y: int) -> int:
-        total = self._result.total_rows if self._result is not None else 0
-        if total == 0:
+        rows = self._grid_rows()
+        if rows == 0:
             return 0
-        return max(0, min(self.first_row + y // self._lh, total - 1))
+        return max(0, min(self.first_row + y // self._lh, rows - 1))
 
     def select_rows(self, a: int, b: int) -> None:
         """选择屏行 [a, b](行域;夹取到有效范围)。"""
@@ -395,6 +434,12 @@ class HexGridView(QAbstractScrollArea):
     def mousePressEvent(self, ev) -> None:
         if ev.button() == Qt.MouseButton.LeftButton and self._result is not None:
             row = self._row_at_y(ev.position().toPoint().y())
+            if row >= self._result.total_rows:
+                # 尾部差异标注条:点击 = 跳至尾部差异起点(不产生行选区)
+                off = self.tail_start_offset()
+                if off is not None:
+                    self.jump_to_offset(off)
+                return
             self.select_rows(row, row)
             self._cursor = row
 
@@ -421,8 +466,11 @@ class HexGridView(QAbstractScrollArea):
             first = self.first_row
             total = r.total_rows
             try:
-                for row in range(first, min(first + self.visible_rows() + 1, total)):
-                    self._paint_row(p, row, (row - first) * self._lh)
+                for row in range(first, min(first + self.visible_rows() + 1, self._grid_rows())):
+                    if row >= total:
+                        self._paint_tail_bar(p, (row - first) * self._lh)
+                    else:
+                        self._paint_row(p, row, (row - first) * self._lh)
             except ValueError:
                 # 结果已被会话 close(reload 竞态/延迟绘制事件):降级为空网格并
                 # 上抛信号,不在 Qt 事件循环里炸(find/copy 竞态同走此路)。
@@ -491,6 +539,15 @@ class HexGridView(QAbstractScrollArea):
                     p.drawText(QPoint(int(self.ascii_x - dx + bi * px), asc),
                                atext[bi])
 
+    def _paint_tail_bar(self, p: QPainter, y: int) -> None:
+        """尾部差异折叠条式标注行(行 = total_rows;点击 = 跳至尾部差异起点)。"""
+        p.fillRect(0, y, self.viewport().width(), self._lh, QColor(self._colors.gutter_bg))
+        text = self.tail_annotation()
+        w = int(self._metrics.horizontalAdvance(text))
+        p.setPen(QColor(self.diff_fg))
+        p.drawText(QPoint((self.viewport().width() - w) // 2, y + int(self._metrics.ascent())),
+                   text)
+
 
 class HexCompareView(QWidget):
     """十六进制比较门面:信号/对话框/快捷键内聚,网格与查找逻辑在 HexGridView。"""
@@ -526,6 +583,11 @@ class HexCompareView(QWidget):
     @property
     def result(self):
         return self.grid.result
+
+    @property
+    def group(self) -> int:
+        """当前字节分组(主窗分组动作勾选态同步用)。"""
+        return self.grid.group
 
     def set_result(self, result) -> None:
         """持结果(不 close;会话 reload 先 close 旧结果,见模块 docstring)。"""

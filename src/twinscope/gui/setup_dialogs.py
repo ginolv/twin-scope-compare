@@ -3,6 +3,7 @@
 - FileCompareSetupDialog:文件比较 setup,两个文件选择器(原文本比较 setup 更名语义)。
 - TextCompareSetupDialog:文本比较 setup,每侧来源三选一(文件|粘贴板|空白)+ 联动控件。
 - TableSetupDialog:表格比较 setup(phase2 §5),双文件 + 分隔符 + 行序/主键对齐模式。
+- HexSetupDialog:十六进制比较 setup(phase3 §5),双文件(即时存在性校验)。
 """
 from __future__ import annotations
 
@@ -51,6 +52,18 @@ def path_row(parent: QWidget, label: str, kind: str, is_dir: bool) -> tuple[QWid
     h.addWidget(combo, 1)
     h.addWidget(browse)
     return box, combo
+
+
+def _check_path(hint: QLabel, path: str) -> bool:
+    """单路径即时校验:空 / 不存在 → 红字提示;返回是否有效(表格/十六进制 setup 共用)。"""
+    msg, red = "", False
+    if not path:
+        msg, red = "未选择文件", True
+    elif not os.path.isfile(path):
+        msg, red = f"文件不存在:{path}", True
+    hint.setText(msg)
+    hint.setStyleSheet("color: #d32f2f;" if red else "")
+    return not red
 
 
 class _SetupDialog(QDialog):
@@ -333,20 +346,10 @@ class TableSetupDialog(QDialog):
 
     def refresh_state(self) -> None:
         """即时校验:两文件均需存在;任一无效 → 红字 + 确定禁用(主键列随模式启用)。"""
-        all_valid = True
-        for side, combo in (("left", self.combo_left), ("right", self.combo_right)):
-            hint = self._hints[side]
-            p = combo.currentText().strip()
-            msg, red = "", False
-            if not p:
-                msg, red = "未选择文件", True
-            elif not os.path.isfile(p):
-                msg, red = f"文件不存在:{p}", True
-            hint.setText(msg)
-            hint.setStyleSheet("color: #d32f2f;" if red else "")
-            all_valid = all_valid and not red
+        valid = _check_path(self._hints["left"], self.combo_left.currentText().strip())
+        valid = _check_path(self._hints["right"], self.combo_right.currentText().strip()) and valid
         self.key_spin.setEnabled(self.mode == "key")
-        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(all_valid)
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(valid)
 
     # ---- 结果 ----
     @property
@@ -369,3 +372,60 @@ class TableSetupDialog(QDialog):
     @property
     def key_col(self) -> int:
         return self.key_spin.value()
+
+
+class HexSetupDialog(QDialog):
+    """十六进制比较 setup(phase3 §5):双二进制文件 + 即时存在性校验。
+
+    任一路径不存在 → 红字提示并禁用确定(即时校验,同 TableSetupDialog 模式,
+    共用 _check_path);最近列表用 "hex" 键(创建成功后由主窗口推进)。
+    """
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("十六进制比较")
+        self.setMinimumWidth(560)
+        v = QVBoxLayout(self)
+        t = QLabel("十六进制比较:字节级网格对比(16 字节/行)")
+        f = t.font()
+        f.setPointSize(14)
+        f.setBold(True)
+        t.setFont(f)
+        v.addWidget(t)
+
+        row_l, self.combo_left = path_row(self, "左侧文件", "hex", False)
+        row_r, self.combo_right = path_row(self, "右侧文件", "hex", False)
+        v.addWidget(row_l)
+        v.addWidget(row_r)
+        self._hints: dict[str, QLabel] = {}
+        for side in ("left", "right"):
+            hint = QLabel("")
+            v.addWidget(hint)
+            self._hints[side] = hint
+
+        self.buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText("比较")
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        v.addWidget(self.buttons)
+
+        self.combo_left.editTextChanged.connect(lambda _t: self.refresh_state())
+        self.combo_right.editTextChanged.connect(lambda _t: self.refresh_state())
+        self.refresh_state()
+
+    def refresh_state(self) -> None:
+        """即时校验:两文件均需存在;任一无效 → 红字 + 确定禁用。"""
+        valid = _check_path(self._hints["left"], self.left_path)
+        valid = _check_path(self._hints["right"], self.right_path) and valid
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(valid)
+
+    # ---- 结果 ----
+    @property
+    def left_path(self) -> str:
+        return self.combo_left.currentText().strip()
+
+    @property
+    def right_path(self) -> str:
+        return self.combo_right.currentText().strip()

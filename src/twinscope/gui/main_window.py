@@ -21,6 +21,7 @@ from ..app.orchestrator import Worker
 from ..app.scratch import new_scratch_side
 from ..core.diff.engine import compare
 from ..core.diff.triple import diff_triple
+from ..core.hexdiff import diff_hex
 from ..core.image import AlignMode, diff_images
 from ..core.rules.ruleset import BUILT_IN, RuleSet
 from ..core.scan.scanner import FolderScanner
@@ -32,6 +33,7 @@ from .image_view import ImageSessionView
 from .options_dialog import OPTION_DEFAULTS, OptionsDialog
 from .session import (
     FolderSession,
+    HexSession,
     SessionKind,
     SessionView,
     SideSource,
@@ -44,6 +46,7 @@ from .session import (
 from .setup_dialogs import (
     FileCompareSetupDialog,
     FolderSetupDialog,
+    HexSetupDialog,
     TableSetupDialog,
     TextCompareSetupDialog,
     TripleFileSetupDialog,
@@ -223,6 +226,19 @@ class MainWindow(QMainWindow):
             act.setEnabled(is_folder)
             act.setChecked(cur.filter_state[i] if is_folder else True)
             act.blockSignals(False)
+        # 分组切换(phase3 T3 增补①):仅 HEX 会话启用;勾选态随当前视图分组同步
+        # (HEX 以外其余动作矩阵经能力位/isinstance 守卫天然归位,零改动)
+        is_hex = isinstance(cur, HexSession)
+        for g, act in self._group_actions.items():
+            act.setEnabled(is_hex)
+            act.setChecked(is_hex and cur.hex_view.grid.group == g)
+
+    def _set_group_current(self, group: int) -> None:
+        """分组切换(phase3 T3 增补①):HEX 会话 → HexCompareView.set_group。"""
+        cur = self._current_session()
+        if isinstance(cur, HexSession):
+            cur.hex_view.set_group(group)
+        self._update_action_context()  # 勾选态同步
 
     # ---- 新建会话入口(10A 收敛:三卡 = 文件夹比较/文件比较/文本比较) ----
     def _on_card(self, key: str) -> None:
@@ -252,6 +268,10 @@ class MainWindow(QMainWindow):
                     "mode": dlg.mode,
                     "key_col": dlg.key_col,
                 })
+        elif key == "hex":  # 十六进制比较(phase3 §5):双二进制文件 setup
+            dlg = HexSetupDialog(self)
+            if dlg.exec() == HexSetupDialog.DialogCode.Accepted:
+                self._create_hex_session({"l": dlg.left_path, "r": dlg.right_path})
         elif key == "triple":  # 三方文件比较(10C):三路径 setup
             dlg = TripleFileSetupDialog(self)
             if dlg.exec() == TripleFileSetupDialog.DialogCode.Accepted:
@@ -339,6 +359,9 @@ class MainWindow(QMainWindow):
         act_ntb = QAction("表格比较", self)  # 表格比较(phase2 §5)
         act_ntb.triggered.connect(lambda: self._on_card("table"))
         m_new.addAction(act_ntb)
+        act_nhx = QAction("十六进制比较", self)  # 十六进制比较(phase3 §5)
+        act_nhx.triggered.connect(lambda: self._on_card("hex"))
+        m_new.addAction(act_nhx)
         act_ntr = QAction("三方文件比较", self)
         act_ntr.triggered.connect(lambda: self._on_card("triple"))
         m_new.addAction(act_ntr)
@@ -395,6 +418,17 @@ class MainWindow(QMainWindow):
         self.act_collapse_all = QAction("全部收起", self)
         self.act_collapse_all.triggered.connect(self._collapse_all_current)
         m_view.addAction(self.act_collapse_all)
+
+        # 分组切换(phase3 T3 增补①):HEX 会话字节分组 1/2/4/8 → HexCompareView.set_group;
+        # 仅 HEX 会话启用(_update_action_context 门控),勾选态随当前视图分组同步
+        m_group = m_view.addMenu("分组")
+        self._group_actions: dict[int, QAction] = {}
+        for g in (1, 2, 4, 8):
+            act = QAction(f"{g} 字节", self)
+            act.setCheckable(True)
+            act.triggered.connect(lambda _=False, n=g: self._set_group_current(n))
+            self._group_actions[g] = act
+            m_group.addAction(act)
 
         m_filter = m_view.addMenu("过滤")
         self._filter_actions: list[QAction] = []
@@ -835,6 +869,64 @@ class MainWindow(QMainWindow):
         )
         return ans == QMessageBox.StandardButton.Yes
 
+    # ---- 十六进制比较(phase3 §2/§5):HEX 会话,worker 分块读取重读重比 ----
+    def _create_hex_session(self, params: dict) -> None:
+        lp, rp = str(params.get("l", "")), str(params.get("r", ""))
+        for label, p in (("左侧", lp), ("右侧", rp)):
+            if not os.path.isfile(p):
+                self.statusBar().showMessage(f"{label}文件不存在:{p}")
+                return
+        if not self._hex_big_file_confirm(lp, rp):
+            return
+        params = dict(params)
+        params["title"] = self._title_for(SessionKind.HEX, "十六进制比较")
+        session = HexSession(self._colors, params)
+        self._add_session(session)
+        session.rerunRequested.emit()  # 创建即比较(与文件/表格比较一致)
+
+    def _run_hex_session(self, session: HexSession) -> None:
+        p = session.params
+        lp, rp = str(p.get("l", "")), str(p.get("r", ""))
+        self._worker_cleanup()
+        self._generation += 1
+        gen = self._generation
+        for path in (lp, rp):  # 双真实路径均入最近列表(重开可重现)
+            push_recent("hex", path)
+        worker = Worker(lambda token, progress: self._hex_task(lp, rp, token))
+        worker.progressed.connect(lambda d, t, m: self.statusBar().showMessage(m))
+        worker.done.connect(lambda res, g=gen, s=session: self._hex_done(res, g, s))
+        worker.failed.connect(lambda m, g=gen, s=session: self._hex_failed(m, g, s))
+        worker.was_cancelled.connect(lambda: self.statusBar().showMessage("已取消"))
+        self._worker = worker
+        self.statusBar().showMessage("正在比较…")
+        worker.start()
+
+    @staticmethod
+    def _hex_task(lp: str, rp: str, token) -> object:
+        return diff_hex(lp, rp, token=token)  # 结果持两侧 reader;异常已确定性关闭
+
+    def _hex_done(self, result, gen: int, session: HexSession) -> None:
+        if gen != self._generation or session not in self._sessions:
+            return
+        # 会话先 close 旧结果再换新(hex reader 生命周期契约,HexSession.set_result 单点承担)
+        session.set_result(result)
+        if result.identical:
+            self.statusBar().showMessage("两个文件相同")
+        else:
+            self.statusBar().showMessage(
+                f"完成:相同 {result.same} · 变更 {result.changed}"
+                f" · 新增 {result.added} · 删除 {result.removed} 行"
+            )
+
+    def _hex_failed(self, msg: str, gen: int, session: HexSession) -> None:
+        if gen != self._generation or session not in self._sessions:
+            return
+        self._show_error("十六进制比较失败", msg)
+
+    def _hex_big_file_confirm(self, lp: str, rp: str) -> bool:
+        """大文件确认:200MB 阈值复用 `_big_file_confirm`(hex 无 DiffOptions → 返回 bool)。"""
+        return self._big_file_confirm(SideSource.file(lp), SideSource.file(rp)) is not None
+
     def _big_file_confirm(self, *sources: tuple) -> DiffOptions | None:
         """大文件确认;10C 起接受任意数量来源(三方逐侧检查)。"""
         opt = DiffOptions()
@@ -993,6 +1085,8 @@ class MainWindow(QMainWindow):
             self._run_image_session(view)
         elif isinstance(view, TableSession):
             self._run_table_session(view)
+        elif isinstance(view, HexSession):
+            self._run_hex_session(view)
 
     def _on_text_side_dropped(self, session: TextCompareSession, side: str, path: str) -> None:
         """拖放换侧(Task 9/10A):来源已由 handle_drop 更新;富视图由 worker 重比。"""
@@ -1119,6 +1213,9 @@ class MainWindow(QMainWindow):
             return
         if isinstance(cur, TableSession):
             cur.reload(side)  # 表格会话(phase2 §5):忽略 side,双侧重读重比
+            return
+        if isinstance(cur, HexSession):
+            cur.reload(side)  # 十六进制会话(phase3 §5):忽略 side,双侧重读重比
 
     def _install_shortcuts(self) -> None:
         from PySide6.QtGui import QKeySequence, QShortcut
