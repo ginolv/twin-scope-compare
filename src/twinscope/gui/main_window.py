@@ -189,6 +189,7 @@ class MainWindow(QMainWindow):
         if isinstance(view, TextCompareSession):
             view.set_drop_handler(lambda side, path, v=view: self._on_text_side_dropped(v, side, path))
             view.set_confirm_switch(lambda side, path, v=view: self._confirm_source_switch(v, side, path))
+            view.set_confirm_editing_drop(lambda v=view: self._confirm_discard(v))  # 终审 C1:编辑态拖放门禁
 
     def _title_for(self, kind: SessionKind, base: str) -> str:
         n = self._title_counters.get(kind, 0) + 1

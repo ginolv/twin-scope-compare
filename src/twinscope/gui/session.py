@@ -240,6 +240,9 @@ class TextCompareSession(SessionView):
         self._drop_handler = None
         # TEXT_COMPARE 换文件来源前的确认钩子(「切换该侧来源为文件?」),主窗口注入
         self._confirm_switch = None
+        # 编辑态拖放门禁钩子(终审 C1):is_editing 时 handle_drop 先经此三选确认
+        # (保存并继续/放弃/取消),主窗口注入(复用 _confirm_discard)
+        self._confirm_editing_drop = None
         # 折叠相同段(Task 5):控制器随会话持有,富视图经 attach_fold 共享同一实例;
         # _fold_threshold 记录上次应用阈值(None=尚未应用,set_result 不自动折叠)
         self.fold = FoldController([])
@@ -327,6 +330,11 @@ class TextCompareSession(SessionView):
         src = self._side_src(side)
         if src.kind == "clipboard" or self.editor_view is None:
             return "no-target"  # 粘贴板侧无写回目标 / 浏览态无编辑器文本可保存
+        if src.kind == "file" and side not in self._text_cache:
+            # 终审 C2 防线(纵深防御):从未成功读取的 file 侧拒绝写回 ——
+            # 缓冲可能是陈旧/空内容,写回会覆盖或截断磁盘上的原文件。
+            self.report_status("该侧文件未能读取,已拒绝保存")
+            return "failed"
         text = self.editor_view.texts()[0 if side == "left" else 1]
         if src.kind == "blank":
             if self.editor_view.save_as(side) is None:  # 另存为对话框取消/拒绝覆盖
@@ -354,22 +362,36 @@ class TextCompareSession(SessionView):
         return self._text_cache.get(side)
 
     def set_view_mode(self, mode: str) -> None:
-        """browse ↔ editing 切换;editing 载荷全部解锁,文本取缓存(缺失按来源兜底)。"""
+        """browse ↔ editing 切换;editing 载荷全部解锁,文本取缓存(缺失按来源兜底)。
+
+        终审 C2:file 侧缓存缺失且同步读取失败(超大/二进制/消失/IO)→ 拒绝进入
+        (留在 browse,逐侧状态提示)—— 绝不缓存/加载 ""(否则 Ctrl+S 会以空
+        缓冲写回原文件,把原文件截断为 0 字节)。
+        """
         if mode == self.view_mode:
             return
         if mode == "editing":
-            self.view_mode = mode
             payloads: dict[str, tuple[bool, str]] = {}
+            blocked: list[tuple[str, str]] = []
             for side in ("left", "right"):
                 src = self._side_src(side)
                 text = self._text_cache.get(side)
-                if text is None:  # 缓存缺失按来源兜底:file 同步读 / clipboard 快照 / blank 空
-                    if src.kind == "file":
-                        text = self._read_file(side, src.value) or ""
-                        self._text_cache[side] = text
-                    else:
-                        text = src.value if src.kind == "clipboard" else ""
+                if text is None and src.kind == "file":
+                    # 缓存缺失按来源兜底:file 同步读 / clipboard 快照 / blank 空
+                    text, err = self._load_side_text(side, src.value)
+                    if text is None:
+                        blocked.append((side, err))
+                        continue  # 读取失败:不缓存 ""(终审 C2)
+                    self._text_cache[side] = text
+                elif text is None:
+                    text = src.value if src.kind == "clipboard" else ""
                 payloads[side] = (True, text)  # 编辑态载荷:全部可写
+            if blocked:
+                for side, err in blocked:
+                    label = "左侧" if side == "left" else "右侧"
+                    self.report_status(f"{label}文件无法读取,无法进入编辑模式:{err}")
+                return  # 拒绝进入:view_mode 保持 browse,原视图原样
+            self.view_mode = mode
             self._build_view(editing=True, payloads=payloads)
         else:
             self.view_mode = "browse"
@@ -393,19 +415,30 @@ class TextCompareSession(SessionView):
             return (True, src.value or "")
         return (True, "")
 
+    def _load_side_text(self, side: str, path: str) -> tuple[str | None, str]:
+        """loader 护栏读单侧:成功 (text, "") 并回填探测编码;失败 (None, 原因)。
+
+        与 _read_file 的差别:不报状态 —— 由调用方决定提示口径(set_view_mode
+        拒进编辑态用「无法进入编辑模式」,其余走「读取失败」)。
+        """
+        try:
+            text, enc = load_text_side(path, self.opt)
+        except Exception as exc:  # noqa: BLE001 — 任何装载失败(大小/二进制/IO)统一降级
+            return None, str(exc)
+        self._encodings[side] = enc
+        return text, ""
+
     def _read_file(self, side: str, path: str) -> str | None:
         """loader 护栏读文件;失败(None)仅状态栏提示,调用方保留原内容。
 
         顺带回填该侧探测编码(Task 4 保存用):worker 未回填(_encodings 缺失)时的
         同步兜底读取(F4 进编辑态/换源/F5 重载)也能拿到真实编码,保存不致误写 utf-8。
         """
-        try:
-            text, enc = load_text_side(path, self.opt)
-            self._encodings[side] = enc
-            return text
-        except Exception as exc:  # noqa: BLE001 — 任何装载失败(大小/二进制/IO)均按状态提示降级
-            self.report_status(f"读取失败:{exc}")
+        text, err = self._load_side_text(side, path)
+        if text is None:
+            self.report_status(f"读取失败:{err}")
             return None
+        return text
 
     # ---- 结果与外观 ----
     def set_result(self, result) -> None:
@@ -539,11 +572,37 @@ class TextCompareSession(SessionView):
         """主窗口注入:TEXT_COMPARE 换文件来源前的确认(「切换该侧来源为文件?」)。"""
         self._confirm_switch = hook
 
+    def set_confirm_editing_drop(self, hook) -> None:
+        """主窗口注入:编辑态拖放门禁(终审 C1)——脏会话三选确认,True=继续拖放。"""
+        self._confirm_editing_drop = hook
+
+    def _confirm_editing_proceed(self) -> bool:
+        """编辑态拖放门禁:脏会话经三选确认;未接线(单元测试)不拦截只归一。"""
+        if self._confirm_editing_drop is not None:
+            return bool(self._confirm_editing_drop())
+        return True
+
     def handle_drop(self, path: str, side: str) -> str:
         if not os.path.isfile(path):
             return "hint-folder-only"
+        # 终审 C1:编辑态拖放先经三选确认(脏会话);取消 → 拒绝拖放,零变更
+        if self.is_editing and self.editor_view is not None \
+                and not self._confirm_editing_proceed():
+            return "declined-editing"
         if self.kind is SessionKind.TEXT:
-            # 文件比较:拖放 = 该侧重载文件(现行行为)
+            # 文件比较:拖放 = 该侧重载文件(现行行为)。编辑态须同步编辑器缓冲
+            # (终审 C1a:只换来源不动缓冲 → 下次 Ctrl+S 把陈旧缓冲写进新路径,
+            # 摧毁被拖入的文件),先读后改 —— 读取失败零变更。
+            if self.is_editing and self.editor_view is not None:
+                text = self._read_file(side, path)
+                if text is None:
+                    return "failed-text"
+                self._set_side_src(side, SideSource.file(path))
+                self.editor_view.set_side_text(side, text)  # 编辑态全侧解锁:仅换内容
+                self._text_cache[side] = text  # 原文缓存同步(同 _reload_side 契约)
+                self._apply_languages()
+                self._after_source_change(side, path)
+                return "ok-text"
             self._set_side_src(side, SideSource.file(path))
             self._after_source_change(side, path)
             return "ok-text"
@@ -563,9 +622,19 @@ class TextCompareSession(SessionView):
         if old.kind == "blank":
             self._discard_side_scratch(side)  # 被替换的空白侧 scratch 立即清理
         if self.is_rich and self.editor_view is not None:
-            self._build_view()  # 双文件 → 升级富视图(旧编辑器废弃)
+            # 双文件 → 升级富视图(旧编辑器废弃)。编辑态先归一浏览态
+            # (终审 C1b:残留 view_mode="editing" 且 text_view 非 None →
+            # 状态机矛盾,act_edit 文案卡死/act_save 失效),未保存编辑已经门禁处置。
+            self.view_mode = "browse"
+            self._build_view()
         elif self.editor_view is not None:
-            self.editor_view.set_side_text(side, text, editable=False)
+            if self.is_editing:
+                # 编辑态(终审 C1):全侧解锁保持,仅换该侧内容(同 _reload_side
+                # 契约:先读后改、同文跳过);不得锁回只读。
+                self.editor_view.set_side_text(side, text)
+                self._text_cache[side] = text or ""
+            else:
+                self.editor_view.set_side_text(side, text, editable=False)
             self._apply_languages()  # 该侧换为 file 来源 → 语法语言随之更新(编辑器路由无 set_result)
         self._after_source_change(side, path)
         return "ok-text"
@@ -602,6 +671,8 @@ class TextCompareSession(SessionView):
         result = self.handle_drop(paths[0], side_at_x(self.width(), ev.position().toPoint().x()))
         if result == "declined-text":
             self.statusMessage.emit("已取消切换来源")
+        elif result == "declined-editing":
+            self.statusMessage.emit("已取消拖放(存在未保存修改)")
         elif result == "hint-folder-only":
             self.statusMessage.emit("此处仅支持拖入文件")
         # ok-text:状态提示由主窗口 _on_text_side_dropped 发出(「已载入拖放文件到…」)

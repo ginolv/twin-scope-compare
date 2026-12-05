@@ -13,7 +13,7 @@ from twinscope.gui.session import (
     TextCompareSession,
 )
 from twinscope.gui.theme import view_colors
-from tests.gui.helpers import stub_dialog, wait_until
+from tests.gui.helpers import make_mw, stub_dialog, stub_question as _stub_question, wait_until
 
 
 def test_two_folders(tmp_path):
@@ -536,4 +536,162 @@ def test_text_compare_drop_flip_to_double_file_recompares_via_worker(qapp, tmp_p
     assert s.editor_view is None
     wait_until(lambda: s.text_view.left.result is not None, qapp)
     assert s.text_view.left.result.diff_lines == 1  # worker 已重比
+
+
+# ---- 终审 C1:编辑态 × 拖放 —— 确认门禁/缓冲换新/状态归一/陈旧缓冲修复 ----
+
+
+def _editing_text_session(w, tmp_path):
+    """窗口内 TEXT(双文件)会话经真实 F4 路径进入编辑态;返回 (session, 旧右路径)。"""
+    a = tmp_path / "a.txt"
+    b = tmp_path / "b.txt"
+    a.write_text("old-a\n", encoding="utf-8", newline="\n")
+    b.write_text("old-b\n", encoding="utf-8", newline="\n")
+    w._create_text_session(SideSource.file(str(a)), SideSource.file(str(b)),
+                           kind=SessionKind.TEXT)
+    s = w._sessions[0]
+    w._toggle_edit_mode()
+    return s, str(b)
+
+
+def _show_and_drop(s, qapp, path, x):
+    s.resize(800, 400)
+    s.show()
+    qapp.processEvents()
+    s.dropEvent(_drop_ev(_url_mime([str(path)]), x=x))
+
+
+def test_text_drop_while_editing_swaps_editor_buffer_not_stale(qapp, tmp_path, monkeypatch):
+    """终审 C1a:编辑态拖放换源必须同步编辑器缓冲 —— 否则下次 Ctrl+S 把陈旧缓冲写进新路径。"""
+    w = make_mw(qapp, monkeypatch)
+    s, _b = _editing_text_session(w, tmp_path)
+    new = tmp_path / "new.txt"
+    new.write_text("brand new\n", encoding="utf-8", newline="\n")
+    _show_and_drop(s, qapp, new, x=700)
+    assert s.r_src == SideSource.file(str(new))
+    assert s.is_editing and s.editor_view is not None, "编辑态拖放不退出编辑"
+    assert s.editor_view.right_edit.toPlainText() == "brand new\n", \
+        "编辑器须反映新文件(不得留陈旧缓冲)"
+    assert not s.editor_view.right_edit.isReadOnly(), "编辑态全侧解锁保持"
+    w._save_current()  # Ctrl+S 回归:落盘 = 缓冲 = 新文件内容(修复前写陈旧 "old-b\n")
+    assert new.read_text(encoding="utf-8") == "brand new\n"
+    assert s._text_cache["right"] == "brand new\n", "原文缓存同步(同 _reload_side 契约)"
+
+
+def test_text_drop_while_editing_dirty_cancel_rejects_zero_mutation(qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    w = make_mw(qapp, monkeypatch)
+    s, b = _editing_text_session(w, tmp_path)
+    s.editor_view.right_edit.setPlainText("right EDITED\n")
+    new = tmp_path / "new.txt"
+    new.write_text("brand new\n", encoding="utf-8", newline="\n")
+    calls = _stub_question(monkeypatch, QMessageBox.StandardButton.Cancel)
+    notes = []
+    w.statusBar().messageChanged.connect(notes.append)
+    s.resize(800, 400)
+    s.show()
+    qapp.processEvents()
+    s.dropEvent(_drop_ev(_url_mime([str(new)]), x=700))
+    assert calls, "编辑态脏会话拖入须先弹三选确认(set_confirm_editing_drop 钩子)"
+    assert s.r_src == SideSource.file(str(b)), "取消 → 来源零变更"
+    assert s.editor_view.right_edit.toPlainText() == "right EDITED\n", "编辑原样保留"
+    assert s.is_editing and s.is_dirty
+    assert any("已取消" in m for m in notes), "取消须有状态提示"
+    assert not any(m.startswith("已载入拖放文件到") for m in notes), "取消不发「已载入」误导提示"
+
+
+def test_text_drop_while_editing_dirty_save_proceeds_and_persists(qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    w = make_mw(qapp, monkeypatch)
+    s, _b = _editing_text_session(w, tmp_path)
+    a = str(s.l_src.value)
+    s.editor_view.left_edit.setPlainText("left EDITED\n")
+    new = tmp_path / "new.txt"
+    new.write_text("brand new\n", encoding="utf-8", newline="\n")
+    _stub_question(monkeypatch, QMessageBox.StandardButton.Save)
+    _show_and_drop(s, qapp, new, x=700)
+    assert s.r_src == SideSource.file(str(new)), "保存并继续 → 拖放继续"
+    assert open(a, encoding="utf-8", newline="").read() == "left EDITED\n", "确认先落盘旧路径"
+    assert s.editor_view.right_edit.toPlainText() == "brand new\n"
+
+
+def _seq_question(monkeypatch, answers):
+    """顺序应答的三选桩:编辑态门禁与「切换来源」确认先后各取一个答案。"""
+    from PySide6.QtWidgets import QMessageBox
+
+    seq = iter(answers)
+    return monkeypatch.setattr(
+        QMessageBox, "question", staticmethod(lambda *a, **k: next(seq)),
+    )
+
+
+def test_text_compare_drop_to_rich_while_editing_confirms_then_browse(qapp, tmp_path, monkeypatch):
+    """终审 C1b:编辑态升级富视图必须先三选,且 view_mode 归一 browse(不得残留 editing)。"""
+    from PySide6.QtWidgets import QMessageBox
+
+    w = make_mw(qapp, monkeypatch)
+    a = tmp_path / "a.txt"
+    a.write_text("a\n", encoding="utf-8", newline="\n")
+    f = tmp_path / "f.txt"
+    f.write_text("from file\n", encoding="utf-8", newline="\n")
+    w._create_text_session(SideSource.file(str(a)), SideSource.clipboard("clip\n"),
+                           kind=SessionKind.TEXT_COMPARE)
+    s = w._sessions[0]
+    s.set_view_mode("editing")  # 编辑器路由程序化进入编辑(窗口 F4 仅富路由)
+    s.editor_view.left_edit.setPlainText("a EDITED\n")
+    _seq_question(monkeypatch, [QMessageBox.StandardButton.Discard,   # 编辑态门禁
+                                QMessageBox.StandardButton.Yes])      # 切换来源确认
+    _show_and_drop(s, qapp, f, x=700)  # 右半区 → 双文件 → 升级富视图
+    assert s.r_src == SideSource.file(str(f))
+    assert s.is_rich and s.text_view is not None and s.editor_view is None
+    assert s.view_mode == "browse", "升级富视图 = 浏览态(状态机归一,不得残留 editing)"
+
+
+def test_text_compare_drop_to_rich_while_editing_cancel_stays_editing(qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    w = make_mw(qapp, monkeypatch)
+    a = tmp_path / "a.txt"
+    a.write_text("a\n", encoding="utf-8", newline="\n")
+    f = tmp_path / "f.txt"
+    f.write_text("from file\n", encoding="utf-8", newline="\n")
+    w._create_text_session(SideSource.file(str(a)), SideSource.clipboard("clip\n"),
+                           kind=SessionKind.TEXT_COMPARE)
+    s = w._sessions[0]
+    s.set_view_mode("editing")
+    s.editor_view.left_edit.setPlainText("a EDITED\n")
+    _seq_question(monkeypatch, [QMessageBox.StandardButton.Cancel])
+    _show_and_drop(s, qapp, f, x=700)
+    assert s.r_src == SideSource.clipboard("clip\n"), "取消 → 来源不变"
+    assert s.is_editing and s.editor_view is not None and s.text_view is None, \
+        "取消 → 编辑态与视图原样(不重建富视图)"
+    assert s.editor_view.left_edit.toPlainText() == "a EDITED\n", "编辑保留"
+    assert s.view_mode == "editing"
+
+
+def test_text_compare_editor_route_drop_while_editing_updates_side_unlocked(
+    qapp, tmp_path, monkeypatch
+):
+    """终审 C1:编辑态编辑器路由拖放换源 = 换内容不锁侧(编辑态全侧解锁不变)。"""
+    from PySide6.QtWidgets import QMessageBox
+
+    w = make_mw(qapp, monkeypatch)
+    a = tmp_path / "a.txt"
+    a.write_text("a\n", encoding="utf-8", newline="\n")
+    f = tmp_path / "f.txt"
+    f.write_text("new left\n", encoding="utf-8", newline="\n")
+    w._create_text_session(SideSource.file(str(a)), SideSource.clipboard("clip\n"),
+                           kind=SessionKind.TEXT_COMPARE)
+    s = w._sessions[0]
+    s.set_view_mode("editing")
+    s.editor_view.left_edit.setPlainText("a EDITED\n")  # 造脏:编辑态门禁须弹确认(干净侧短路)
+    _seq_question(monkeypatch, [QMessageBox.StandardButton.Discard,   # 编辑态门禁
+                                QMessageBox.StandardButton.Yes])      # 切换来源确认
+    _show_and_drop(s, qapp, f, x=100)  # 左半区(换后仍编辑器路由:右=粘贴板)
+    assert s.l_src == SideSource.file(str(f))
+    assert s.is_editing and s.editor_view is not None and s.text_view is None
+    assert s.editor_view.left_edit.toPlainText() == "new left\n", "该侧内容换新"
+    assert not s.editor_view.left_edit.isReadOnly(), "编辑态不得把被拖侧锁回只读"
 

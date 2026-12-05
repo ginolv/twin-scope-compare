@@ -361,3 +361,87 @@ def test_text_done_fills_cache_and_encodings(qapp, tmp_path, monkeypatch):
     assert s._text_cache == {"left": "x\n", "right": "y\n"}
     assert s._encodings == {"left": "utf-8", "right": "gbk"}, "Task 4 保存用编码"
     assert s.text_view.left.result is res  # 富视图照常重放
+
+
+# ---- 终审 C2:读取失败拒绝进入编辑态(不缓存 "")+ save_side 防线 ----
+
+def test_enter_editing_refused_when_file_side_unreadable(qapp, tmp_path, monkeypatch):
+    """终审 C2:冷缓存 + 同步读取失败(超大/二进制/IO)→ 拒进编辑态,绝不缓存 ""。"""
+    import twinscope.gui.session as se
+    from twinscope.core.types import FileTooLargeError
+
+    def _boom(path, opt, token=None):
+        raise FileTooLargeError(f"文件 300.0 MB 超过 200 MB 上限:{path}")
+
+    monkeypatch.setattr(se, "load_text_side", _boom)
+    s = _rich_session(tmp_path)
+    assert s._text_cache == {}  # worker 未回填(早-F4 探针场景:worker 仍在跑)
+    s.set_view_mode("editing")
+    assert s.view_mode == "browse", "读取失败 → 拒绝进入(留在浏览态)"
+    assert s.editor_view is None and s.text_view is not None, "原视图原样"
+    assert s._text_cache == {}, "失败不得把空串缓存进原文缓存(Ctrl+S 截断文件之源)"
+    assert "无法进入编辑模式" in (s.pending_status or ""), "须有拒绝原因状态提示"
+
+
+def test_enter_editing_refused_when_file_vanished(qapp, tmp_path):
+    """终审 C2 消失文件变体:file 侧路径不存在(OSError)→ 同样拒进。"""
+    a = tmp_path / "a.txt"
+    a.write_text("alpha\nbeta\n", encoding="utf-8", newline="\n")
+    s = TextCompareSession(
+        view_colors("light"), SideSource.file(str(tmp_path / "gone.txt")),
+        SideSource.file(str(a)), kind=SessionKind.TEXT,
+    )
+    s.set_view_mode("editing")
+    assert s.view_mode == "browse"
+    assert s.editor_view is None
+    assert "left" not in s._text_cache
+
+
+def test_enter_editing_refused_reports_each_unreadable_side(qapp, tmp_path, monkeypatch):
+    """终审 C2:两侧均不可读 → 每侧各报一条「无法进入编辑模式」。"""
+    import twinscope.gui.session as se
+
+    def _boom(path, opt, token=None):
+        raise OSError("vanished")
+
+    monkeypatch.setattr(se, "load_text_side", _boom)
+    s = _rich_session(tmp_path)
+    msgs = []
+    s.statusMessage.connect(msgs.append)
+    s.set_view_mode("editing")
+    assert s.view_mode == "browse"
+    hints = [m for m in msgs if "无法进入编辑模式" in m]
+    assert len(hints) == 2, f"每个不可读侧各报一条:{hints}"
+    assert any(m.startswith("左侧") for m in hints) and any(m.startswith("右侧") for m in hints)
+
+
+def test_window_f4_refused_when_unreadable_stays_browse(qapp, tmp_path, monkeypatch):
+    """终审 C2(窗口路径):F4 拒进编辑态 → act_edit 文案不变(不得卡在「退出编辑」)。"""
+    import twinscope.gui.session as se
+    from twinscope.core.types import FileTooLargeError
+
+    monkeypatch.setattr(
+        se, "load_text_side",
+        lambda path, opt, token=None: (_ for _ in ()).throw(FileTooLargeError("超大")),
+    )
+    a, b = _files(tmp_path)
+    w = make_mw(qapp, monkeypatch)
+    w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
+    w._toggle_edit_mode()
+    s = w._sessions[0]
+    assert s.view_mode == "browse" and s.editor_view is None
+    assert w.act_edit.text() == "编辑", "拒进后动作文案保持「编辑」"
+    assert not w.act_save.isEnabled(), "保存动作不得启用(编辑器不存在)"
+
+
+def test_save_side_refuses_when_cache_entry_missing(qapp, tmp_path):
+    """终审 C2 防线:file 侧从未成功读取(_text_cache 缺失)→ save_side 拒绝写回。"""
+    s = _rich_session(tmp_path)
+    s.set_view_mode("editing")
+    a = s.l_src.value
+    del s._text_cache["left"]  # 复现「从未成功读取」的缓存缺失态
+    s.editor_view.left_edit.setPlainText("alpha\nBETA\n")
+    before = open(a, "rb").read()
+    assert s.save_side("left") == "failed"
+    assert open(a, "rb").read() == before, "缺缓存侧拒绝写回(防陈旧/空缓冲截断原文件)"
+    assert "拒绝保存" in (s.pending_status or "")
