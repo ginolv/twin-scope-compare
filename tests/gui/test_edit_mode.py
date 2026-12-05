@@ -313,6 +313,19 @@ def test_toggle_guard_on_non_text_and_editor_route(qapp, tmp_path, monkeypatch):
     assert editor_route.view_mode == "browse"
 
 
+def test_rerun_editor_route_reports_live_diff_hint(qapp, tmp_path, monkeypatch):
+    """积压收尾:编辑器路由点比较 → 状态栏明确提示(不再静默 no-op)。"""
+    w = make_mw(qapp, monkeypatch)
+    s = TextCompareSession(
+        view_colors("light"), SideSource.clipboard("c1\n"), SideSource.clipboard("c2\n"),
+        kind=SessionKind.TEXT_COMPARE, title="t",
+    )
+    w._add_session(s)
+    assert s.is_rich is False  # 编辑器路由(实时 diff)
+    w.act_compare.trigger()  # 比较按钮真实路径:rerunRequested → _rerun_session
+    assert w.statusBar().currentMessage() == "实时比较已启用,无需手动比较"
+
+
 # ---- worker 契约扩展:_text_task 返回原文/编码,_text_done 回填缓存 ----
 
 def test_text_task_returns_texts_and_encodings(qapp, tmp_path):

@@ -13,6 +13,14 @@ from twinscope.gui.theme import ViewColors, view_colors
 C = view_colors("light")
 
 
+def test_model_side_annotation_pinned_to_literal():
+    """积压收尾:side 注解钉住 Literal["left","right"](零成本类型约束)。"""
+    import typing
+
+    hint = typing.get_type_hints(TableModel.__init__).get("side")
+    assert getattr(hint, "__args__", ()) == ("left", "right")
+
+
 def _fixture_result() -> TableDiffResult:
     """确定性混合结果:1 同 / 1 变更(第 1 列)/ 1 删(短行)/ 1 增,2 列宽。"""
     return TableDiffResult(

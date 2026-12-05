@@ -225,3 +225,22 @@ def test_startup_with_args_routes_and_skips_restore(qapp, tmp_path, monkeypatch)
     assert len(w._sessions) == 1
     assert w._sessions[0].kind is SessionKind.TEXT  # 参数路由生效
     assert shown == []  # 无 critical
+
+
+# ---- 积压收尾:main() 先 show 再装配启动会话(参数对话框/critical 有可见父窗) ----
+
+def test_main_shows_window_before_startup_sessions(qapp, monkeypatch):
+    import sys
+
+    order = []
+
+    class _FakeWin:
+        def show(self) -> None:
+            order.append("show")
+
+    monkeypatch.setattr(mw, "MainWindow", _FakeWin)
+    monkeypatch.setattr(mw, "_startup_sessions", lambda w, argv: order.append("startup"))
+    monkeypatch.setattr(mw.QApplication, "exec", staticmethod(lambda: 0))
+    monkeypatch.setattr(sys, "argv", ["twinscope"])
+    assert mw.main() == 0
+    assert order == ["show", "startup"], "show 必须先于 _startup_sessions"

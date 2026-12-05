@@ -49,3 +49,24 @@ def test_size_mismatch_pair_renders(qapp):
     # 差异混合模式同样以画布尺寸索引两侧数组
     v.mode_combo.setCurrentIndex(1)
     assert v.canvas.pixmap() is not None
+
+
+def test_resize_event_re_renders_scaled_pixmap(qapp):
+    """积压收尾:尺寸变化 → 重渲染(缓存对保留,pixmap 按新视口重新缩放)。"""
+    v = ImageSessionView(view_colors("light"))
+    v.resize(400, 300)
+    v.show()
+    qapp.processEvents()
+    a, b, res = _pair()
+    v.set_pair(a, b, res)
+    before = v.canvas.pixmap().width()
+    assert before > 0
+    v.resize(800, 600)
+    qapp.processEvents()  # 布局落定 + singleShot 重渲染
+    after = v.canvas.pixmap().width()
+    assert after > before, "resize 后须按新视口重新缩放(KeepAspectRatio)"
+
+
+def test_parametersChanged_dead_signal_removed():
+    """积压收尾:死信号 parametersChanged 已删(容差滑杆走 valueChanged → recompute)。"""
+    assert not hasattr(ImageSessionView, "parametersChanged")

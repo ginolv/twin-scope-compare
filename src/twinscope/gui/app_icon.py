@@ -89,7 +89,3 @@ def build_icon() -> QIcon:
     for size in ICON_SIZES:
         icon.addPixmap(render_icon_pixmap(size))
     return icon
-
-
-# 任务接口别名(Phase-1 Task 11 要求的 build_app_icon 命名)
-build_app_icon = build_icon

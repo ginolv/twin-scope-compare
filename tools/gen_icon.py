@@ -25,14 +25,26 @@ from PySide6.QtWidgets import QApplication
 from twinscope.gui.app_icon import ICON_SIZES, render_icon_pixmap
 
 
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
 def _png_bytes(size: int) -> bytes:
-    """渲染 size×size 图标并编码为 PNG 字节(PNG 支持全彩含 alpha)。"""
+    """渲染 size×size 图标并编码为 PNG 字节(PNG 支持全彩含 alpha)。
+
+    编码失败或产物非法(空/签名缺失)→ raise(积压收尾:静默空字节会把坏 ICO
+    一路带进打包资产)。
+    """
     ba = QByteArray()
     buf = QBuffer(ba)
     buf.open(QIODevice.OpenModeFlag.WriteOnly)
-    render_icon_pixmap(size).save(buf, "PNG")
+    if not render_icon_pixmap(size).save(buf, "PNG"):
+        buf.close()
+        raise RuntimeError(f"图标 PNG 编码失败:size={size}")
     buf.close()
-    return bytes(ba)
+    data = bytes(ba)
+    if not data.startswith(_PNG_MAGIC):
+        raise RuntimeError(f"图标 PNG 字节非法(size={size},{len(data)} bytes,签名缺失)")
+    return data
 
 
 def _write_ico(path: str, sizes: tuple[int, ...] = ICON_SIZES) -> None:
@@ -58,7 +70,8 @@ def main(out_dir: str) -> None:
     out.mkdir(parents=True, exist_ok=True)
     png_path = out / "twinscope-256.png"
     ico_path = out / "twinscope.ico"
-    render_icon_pixmap(256).save(str(png_path), "PNG")
+    if not render_icon_pixmap(256).save(str(png_path), "PNG"):
+        raise RuntimeError(f"图标 PNG 落盘失败:{png_path}")
     _write_ico(str(ico_path))
     print(f"written: {png_path}, {ico_path}")
 

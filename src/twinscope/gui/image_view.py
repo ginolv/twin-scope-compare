@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
@@ -31,15 +31,18 @@ def render_diff_overlay(base_rgba: np.ndarray, mask: np.ndarray) -> np.ndarray:
 
 
 def _place_top_left(img: np.ndarray, h: int, w: int) -> np.ndarray:
-    """与 core 的 TOP_LEFT 画布语义一致:不足处补透明黑,使掩码可安全索引。"""
+    """补齐到 (h, w) 画布,TOP_LEFT 假设:图像对齐画布左上角,不足处补透明黑。
+
+    与 core 的 AlignMode.TOP_LEFT 画布语义一致(居中/缩放对齐为引擎预留扩展);
+    前提 h ≥ img.shape[0] 且 w ≥ img.shape[1](画布尺寸来自同一 diff 结果,恒成立),
+    使两侧数组与返回掩码可安全同形布尔索引。
+    """
     canvas = np.zeros((h, w, 4), dtype=np.uint8)
     canvas[:img.shape[0], :img.shape[1]] = img
     return canvas
 
 
 class ImageSessionView(SessionView):
-    parametersChanged = Signal()
-
     can_reload = True
 
     def __init__(self, colors: ViewColors) -> None:
@@ -80,6 +83,15 @@ class ImageSessionView(SessionView):
     def _on_tolerance_changed(self, value: int) -> None:
         self.tolerance = value
         self.recompute()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 —— Qt 命名惯例(gutter.py 先例)
+        """视口尺寸变化 → 重渲染(积压收尾)。
+
+        延迟一拍(QTimer 0ms):resizeEvent 先于布局落定触发,画布此时仍是旧尺寸;
+        定时器在布局 LayoutRequest 处理之后执行,按新画布尺寸重新缩放。
+        """
+        super().resizeEvent(event)
+        QTimer.singleShot(0, self._render)
 
     def set_pair(self, a: np.ndarray, b: np.ndarray, result) -> None:
         # 掩码按 diff 画布尺寸返回;两侧数组补齐到画布,避免尺寸不一致时布尔索引越界

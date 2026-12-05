@@ -6,6 +6,8 @@ import struct
 import sys
 from pathlib import Path
 
+import pytest
+
 from PySide6.QtCore import QSize
 from PySide6.QtGui import QIcon, QImage
 
@@ -118,6 +120,34 @@ def test_gen_icon_idempotent(qapp, tmp_path):
     gen.main(str(tmp_path))
     second = {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()}
     assert first == second
+
+
+# ---- 积压收尾:save/_png_bytes 失败必须 raise(不静默产出空字节) ----
+
+def test_gen_icon_png_bytes_signed_for_all_sizes(qapp):
+    gen = _load_gen_icon()
+    for size in ICON_SIZES:
+        blob = gen._png_bytes(size)
+        assert blob.startswith(gen._PNG_MAGIC), f"size={size} 产物无 PNG 签名"
+        assert len(blob) > 100
+
+
+def test_gen_icon_png_encode_failure_raises(qapp, monkeypatch):
+    from PySide6.QtGui import QPixmap
+
+    gen = _load_gen_icon()
+    monkeypatch.setattr(gen, "render_icon_pixmap", lambda size: QPixmap())  # null → save False
+    with pytest.raises(RuntimeError):
+        gen._png_bytes(32)
+
+
+def test_gen_icon_main_png_save_failure_raises(qapp, tmp_path, monkeypatch):
+    from PySide6.QtGui import QPixmap
+
+    gen = _load_gen_icon()
+    monkeypatch.setattr(gen, "render_icon_pixmap", lambda size: QPixmap())
+    with pytest.raises(RuntimeError):
+        gen.main(str(tmp_path))
 
 
 def test_committed_assets_match_regeneration(qapp, tmp_path):

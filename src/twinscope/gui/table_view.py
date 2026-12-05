@@ -1,6 +1,8 @@
 """表格比较视图:双 QTableView + 单元格染色模型 + 统计栏(spec phase2 §5.2)。"""
 from __future__ import annotations
 
+from typing import Literal
+
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QTableView, QVBoxLayout, QWidget
@@ -16,7 +18,7 @@ class TableModel(QAbstractTableModel):
     染色两栏一致按行种别(高亮标出变更位置,不随栏切换)。"""
 
     def __init__(self, result: TableDiffResult | None = None, colors: ViewColors | None = None,
-                 side: str = "left") -> None:
+                 side: Literal["left", "right"] = "left") -> None:
         super().__init__()
         self._r = result
         self._c = colors

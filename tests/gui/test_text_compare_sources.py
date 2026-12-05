@@ -130,7 +130,7 @@ def test_file_side_nonexistent_path_red_hint_and_ok_disabled(qapp, tmp_path):
 
 # ---- 矩阵 8:入口收敛(新建菜单六项;空白文本/文件对比移除,三方 10C/表格 phase2§5 加入) ----
 
-def test_new_session_menu_four_entries(qapp):
+def test_new_session_menu_six_entries(qapp):
     w = mw.MainWindow()
     file_menu = w.menuBar().actions()[0].menu()
     new_menu = next(a for a in file_menu.actions() if a.menu() is not None).menu()

@@ -974,7 +974,9 @@ class MainWindow(QMainWindow):
             self._start_folder_scan(view)
         elif isinstance(view, TextCompareSession) and view.is_rich:
             self._run_text_session(view)
-        # 编辑器路由:视图内实时 diff,rerun 无需 worker
+        elif isinstance(view, TextCompareSession):
+            # 编辑器路由:视图内实时 diff,rerun 无需 worker;给明确反馈而非静默 no-op(积压收尾)
+            self.statusBar().showMessage("实时比较已启用,无需手动比较")
         elif isinstance(view, TripleSession):
             self._run_triple_session(view)
         elif isinstance(view, ImageSessionView) and view.params is not None:
@@ -1153,8 +1155,8 @@ def main() -> int:
     apply_theme(app, str(QSettings(ORG, APP).value("theme", "system") or "system"))
     app.setWindowIcon(build_icon())
     w = MainWindow()
+    w.show()  # 先 show 再装配启动会话:参数对话框/critical 拿到可见父窗(积压收尾)
     _startup_sessions(w, sys.argv[1:])
-    w.show()
     return app.exec()
 
 
