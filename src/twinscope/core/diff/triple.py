@@ -6,61 +6,24 @@
 hunks_b/hunks_c 沿用既有 Hunk(a0,a1,b0,b1) 半开区间约定,下标为原文行号
 (a=base,b=中栏;c-vs-a 同理,c=右栏)。行内差异 span 由视图层按配对行现算
 (inline.inline_spans),本层不产出。ignore_blank_lines 在三方对齐下无中性行语义,
-本层不支持(与现行会话默认规则一致,该开关不启用)。
+本层不支持(与现行会话默认规则一致,该开关不启用)。结果类型见 core/types.py。
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-
 from ..rules.ruleset import RuleSet
 from ..text.linesplit import split_lines
-from ..types import CancellationToken, DiffOptions, Hunk
+from ..types import (
+    CancellationToken,
+    DiffOptions,
+    Hunk,
+    TripleDiffResult,
+    TripleNav,
+    TripleRow,
+)
 from .engine import build_hunks
 from .myers import LineIds, diff_ids
 
 _DEFAULT_MAX_D = 3000  # 与单方引擎一致(Task 7 评审决议,终评审收紧 10000 → 3000)
-
-
-@dataclass(frozen=True)
-class TripleRow:
-    """对齐后的一屏行:base/b/c 为各栏原文行号,None 表示该栏填充行(无本栏内容)。
-
-    hunk_b/hunk_c:该屏行落在 b-vs-a / c-vs-a 差异内的 hunk 序号;-1 表示与基准
-    无差异(填充行与插入行按归属 hunk 记号,是视图染色的依据)。
-    """
-
-    base: int | None
-    b: int | None
-    c: int | None
-    hunk_b: int = -1
-    hunk_c: int = -1
-
-
-@dataclass(frozen=True)
-class TripleNav:
-    """差异导航目标:row 为对齐屏行号;pane ∈ {"b","c"};hunk 为该栏 hunk 序号。"""
-
-    row: int
-    pane: str
-    hunk: int
-
-
-@dataclass
-class TripleDiffResult:
-    base_lines: list[str]  # a 原文(左栏,基准)
-    b_lines: list[str]  # 中栏原文
-    c_lines: list[str]  # 右栏原文
-    rows: list[TripleRow]
-    hunks_b: list[Hunk]  # b-vs-a(a=base 原文行号,b=中栏原文行号)
-    hunks_c: list[Hunk]  # c-vs-a(a=base 原文行号,c=右栏原文行号)
-    nav: list[TripleNav] = field(default_factory=list)  # 按 row 升序;同 row b 先于 c
-    identical: bool = False
-    b_diff_lines: int = 0  # 中栏与基准不同的屏行数(改/增/删填充)
-    c_diff_lines: int = 0
-
-    @property
-    def total_rows(self) -> int:
-        return len(self.rows)
 
 
 def _side_align(

@@ -157,6 +157,50 @@ class DiffOptions:
 
 
 @dataclass(frozen=True)
+class TripleRow:
+    """三方对齐的一屏行(10C):base/b/c 为各栏原文行号,None 表示该栏填充行。
+
+    hunk_b/hunk_c:该屏行落在 b-vs-a / c-vs-a 差异内的 hunk 序号;-1 表示与基准
+    无差异(填充行与插入行按归属 hunk 记号,是视图染色的依据)。
+    """
+
+    base: int | None
+    b: int | None
+    c: int | None
+    hunk_b: int = -1
+    hunk_c: int = -1
+
+
+@dataclass(frozen=True)
+class TripleNav:
+    """三方差异导航目标:row 为对齐屏行号;pane ∈ {"b","c"};hunk 为该栏 hunk 序号。"""
+
+    row: int
+    pane: str
+    hunk: int
+
+
+@dataclass
+class TripleDiffResult:
+    """三方行对齐结果:a=左栏基准,b=中栏,c=右栏(spec phase1c §3)。"""
+
+    base_lines: list[str]  # a 原文(左栏,基准)
+    b_lines: list[str]  # 中栏原文
+    c_lines: list[str]  # 右栏原文
+    rows: list[TripleRow]
+    hunks_b: list[Hunk]  # b-vs-a(a=base 原文行号,b=中栏原文行号)
+    hunks_c: list[Hunk]  # c-vs-a(a=base 原文行号,c=右栏原文行号)
+    nav: list[TripleNav] = field(default_factory=list)  # 按 row 升序;同 row b 先于 c
+    identical: bool = False
+    b_diff_lines: int = 0  # 中栏与基准不同的屏行数(改/增/删填充)
+    c_diff_lines: int = 0
+
+    @property
+    def total_rows(self) -> int:
+        return len(self.rows)
+
+
+@dataclass(frozen=True)
 class CompareOptions:
     mode: CompareMode = CompareMode.BINARY
     tolerance_sec: float = 2.0

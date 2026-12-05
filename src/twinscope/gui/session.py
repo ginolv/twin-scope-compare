@@ -19,6 +19,7 @@ from ..core.types import DiffOptions
 from .folder_view import FolderView
 from .text_view import TextCompareView
 from .theme import ViewColors
+from .triple_view import TripleTextView
 
 if TYPE_CHECKING:
     from .blank_text_view import TextEditorView
@@ -29,6 +30,7 @@ class SessionKind(Enum):
     TEXT = "text"  # 文件比较:两侧真实文件(含文件夹下钻会话)
     TEXT_COMPARE = "text_compare"  # 文本比较:每侧来源三选一(文件/粘贴板/空白)
     IMAGE = "image"
+    TRIPLE = "triple"  # 三方文件比较:三个真实文件,左=基准(10C)
 
 
 class SideSource(NamedTuple):
@@ -404,3 +406,50 @@ class TextCompareSession(SessionView):
         # ok-text:状态提示由主窗口 _on_text_side_dropped 发出(「已载入拖放文件到…」)
         # failed-text:「读取失败:…」已由 _read_file 报告,零变更不另发成功/取消提示
         ev.acceptProposedAction()
+
+
+class TripleSession(SessionView):
+    """三方文件比较会话(TRIPLE,10C):paths=(a,b,c),a=左栏基准 / b=中栏 / c=右栏。
+
+    富视图 TripleTextView 由 worker 重比(loader 护栏逐侧读,单侧二进制/超大 →
+    既有一侧失败路径);F5 重载 = 三侧经 worker 全部重读(side 参数忽略)。
+    """
+
+    can_diff_nav = True
+    can_reload = True
+
+    def __init__(
+        self,
+        colors: ViewColors,
+        paths: tuple[str, str, str],
+        *,
+        title: str = "",
+        rules=None,
+        opt: DiffOptions | None = None,
+    ) -> None:
+        super().__init__(SessionKind.TRIPLE, title)
+        self._colors = colors
+        self.paths = tuple(paths)
+        self.opt = opt if opt is not None else DiffOptions()
+        self.rules = rules  # worker 重比用的行归一化规则(与文本管线一致)
+        self.triple_view = TripleTextView(colors, self)
+        self.triple_view.status_message.connect(self.statusMessage)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.triple_view)
+
+    def set_result(self, result) -> None:
+        self.triple_view.set_result(result)
+
+    def jump_diff(self, direction: int) -> int | None:
+        return self.triple_view.jump_diff(direction)
+
+    def copy_selection(self) -> str:
+        return self.triple_view.copy_selection()
+
+    def set_font(self, family: str, size: int) -> None:
+        self.triple_view.set_font(family, size)
+
+    def reload(self, side: str = "both") -> None:
+        """三方重载:无单侧语义,三侧 file 来源一律经 worker 重读重比。"""
+        self.rerunRequested.emit()
