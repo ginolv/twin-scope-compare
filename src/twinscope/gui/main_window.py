@@ -54,6 +54,12 @@ APP = "TwinScopePy"
 
 
 def _settings() -> QSettings:
+    """统一设置漏斗。设 TWINSCOPE_SETTINGS_DIR=<dir> 时改道 <dir>/settings.ini(IniFormat),
+    供独立验收冒烟(不走 pytest)隔离真实用户配置;缺省为用户原生作用域(Windows 注册表)。"""
+    d = os.environ.get("TWINSCOPE_SETTINGS_DIR")
+    if d:
+        os.makedirs(d, exist_ok=True)
+        return QSettings(os.path.join(d, "settings.ini"), QSettings.Format.IniFormat)
     return QSettings(ORG, APP)
 
 
@@ -1152,7 +1158,7 @@ def main() -> int:
     app = QApplication.instance() or QApplication(sys.argv)
     app.setOrganizationName(ORG)
     app.setApplicationName(APP)
-    apply_theme(app, str(QSettings(ORG, APP).value("theme", "system") or "system"))
+    apply_theme(app, str(_settings().value("theme", "system") or "system"))
     app.setWindowIcon(build_icon())
     w = MainWindow()
     w.show()  # 先 show 再装配启动会话:参数对话框/critical 拿到可见父窗(积压收尾)
