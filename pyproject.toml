@@ -7,7 +7,7 @@ name = "twinscope"
 version = "0.1.0"
 description = "TwinScope 双镜比对套件(Python/PySide6 版)"
 requires-python = ">=3.11"
-dependencies = ["PySide6>=6.6", "charset-normalizer>=3.3", "numpy>=1.26"]
+dependencies = ["PySide6>=6.6", "charset-normalizer>=3.3", "numpy>=1.26", "Pygments>=2.17"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pyinstaller>=6"]
