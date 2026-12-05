@@ -369,15 +369,14 @@ def test_hex_setup_dialog_instant_validation(qapp, tmp_path):
     assert dlg.left_path == str(good) and dlg.right_path == str(good)
 
 
-# ---- 查找…入口(修复轮):新建菜单 HEX 分组区;菜单与 Ctrl+F 同 prompt_find 漏斗 ----
+# ---- 查找…入口(修复轮+评审 IA 修订):视图菜单(分组之后);菜单与 Ctrl+F 同 prompt_find 漏斗 ----
 
-def _new_menu(w):
-    m_file = w.menuBar().actions()[0].menu()  # 文件(&F)
-    return m_file.actions()[0].menu()  # 新建会话
+def _view_menu(w):
+    return w.menuBar().actions()[1].menu()  # 视图(&V)
 
 
 def _find_menu_action(w):
-    return next(x for x in _new_menu(w).actions() if x.text() == "查找…")
+    return next(x for x in _view_menu(w).actions() if x.text() == "查找…")
 
 
 def _find_session(qapp, tmp_path, monkeypatch):
@@ -394,11 +393,11 @@ def _find_session(qapp, tmp_path, monkeypatch):
     return w, w._sessions[0]
 
 
-def test_menu_contains_hex_find_entry_in_hex_group(qapp):
+def test_menu_contains_hex_find_entry_in_view_menu(qapp):
     w = mw.MainWindow()
-    labels = [act.text() for act in _new_menu(w).actions()]
+    labels = [act.text() for act in _view_menu(w).actions()]
     assert "查找…" in labels
-    assert labels.index("查找…") == labels.index("十六进制比较") + 1  # HEX 分组区
+    assert labels.index("查找…") > labels.index("分组")  # hex 会话操作域(分组之后)
 
 
 def test_hex_find_action_gated_to_hex_sessions(qapp, tmp_path, monkeypatch):

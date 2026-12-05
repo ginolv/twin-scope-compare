@@ -373,10 +373,6 @@ class MainWindow(QMainWindow):
         act_nhx = QAction("十六进制比较", self)  # 十六进制比较(phase3 §5)
         act_nhx.triggered.connect(lambda: self._on_card("hex"))
         m_new.addAction(act_nhx)
-        act_hfind = QAction("查找…", self)  # hex 查找入口(修复轮):与视图 Ctrl+F 同对话框
-        act_hfind.triggered.connect(self._hex_find_current)
-        m_new.addAction(act_hfind)
-        self.act_hex_find = act_hfind
         act_ntr = QAction("三方文件比较", self)
         act_ntr.triggered.connect(lambda: self._on_card("triple"))
         m_new.addAction(act_ntr)
@@ -444,6 +440,13 @@ class MainWindow(QMainWindow):
             act.triggered.connect(lambda _=False, n=g: self._set_group_current(n))
             self._group_actions[g] = act
             m_group.addAction(act)
+
+        # hex 查找入口(修复轮+评审 IA 修订):与视图 Ctrl+F 同 prompt_find 漏斗;
+        # 仅 HEX 会话启用(与分组动作同一门控位);查找属会话操作域,挂视图菜单而非新建会话
+        act_hfind = QAction("查找…", self)
+        act_hfind.triggered.connect(self._hex_find_current)
+        m_view.addAction(act_hfind)
+        self.act_hex_find = act_hfind
 
         m_filter = m_view.addMenu("过滤")
         self._filter_actions: list[QAction] = []
