@@ -25,6 +25,7 @@ OPTION_DEFAULTS: dict[str, object] = {
     "appearance/font_size": 10,
     "appearance/toolbar_style": "icon",
     "appearance/syntax": True,
+    "appearance/fold_threshold": 3,
     "text/ignore_whitespace": False,
     "text/ignore_case": False,
     "folder/default_mode": "binary",
@@ -161,6 +162,19 @@ class OptionsDialog(QDialog):
             lambda v: self._set("appearance/syntax", bool(v), preview=True)
         )
         lay.addWidget(self.chk_syntax)
+        # 折叠相同段阈值(Task 5):连续全同行数 ≥ 该值收拢为折叠条
+        h4 = QHBoxLayout()
+        h4.addWidget(QLabel("折叠相同段阈值(行)"))
+        self.spin_fold_threshold = QSpinBox()
+        self.spin_fold_threshold.setRange(2, 20)
+        h4.addWidget(self.spin_fold_threshold)
+        h4.addStretch()
+        lay.addLayout(h4)
+
+        self.spin_fold_threshold.setValue(int(self._options["appearance/fold_threshold"]))
+        self.spin_fold_threshold.valueChanged.connect(
+            lambda v: self._set("appearance/fold_threshold", int(v), preview=True)
+        )
         lay.addStretch()
 
     def _build_text_page(self) -> None:

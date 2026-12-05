@@ -14,6 +14,7 @@ DEFAULTS = {
     "appearance/font_size": 10,
     "appearance/toolbar_style": "icon",
     "appearance/syntax": True,
+    "appearance/fold_threshold": 3,
     "text/ignore_whitespace": False,
     "text/ignore_case": False,
     "folder/default_mode": "binary",
@@ -212,6 +213,26 @@ def test_view_menu_toolbar_style_switcher(qapp, tmp_path, monkeypatch):
     assert w._toolbar_style_actions["text"].isChecked()
     assert not w._toolbar_style_actions["icon"].isChecked()
     assert mw.load_options()["appearance/toolbar_style"] == "text"  # 快捷切换也持久化
+
+
+def test_fold_threshold_spin_and_persist(qapp, tmp_path, monkeypatch):
+    """Task 5:外观页折叠阈值 spin(2–20),构造注入/控件变更/OK 持久化/取消回滚。"""
+    _fresh_settings(tmp_path, monkeypatch)
+    w = mw.MainWindow()
+    opts = dict(DEFAULTS)
+    opts["appearance/fold_threshold"] = 5
+    dlg = OptionsDialog(opts, on_preview=w._apply_options)
+    assert dlg.spin_fold_threshold.minimum() == 2
+    assert dlg.spin_fold_threshold.maximum() == 20
+    assert dlg.spin_fold_threshold.value() == 5
+    dlg.spin_fold_threshold.setValue(9)  # 控件变更 → 即时预览
+    assert dlg.result_options()["appearance/fold_threshold"] == 9
+    dlg.accept()
+    assert mw.load_options()["appearance/fold_threshold"] == 9  # OK 持久化
+    dlg2 = OptionsDialog(dict(DEFAULTS), on_preview=w._apply_options)
+    dlg2.spin_fold_threshold.setValue(4)
+    dlg2.reject()
+    assert mw.load_options()["appearance/fold_threshold"] == 9  # 取消不落盘
 
 
 def test_home_card_font_not_frozen_by_stylesheet(qapp):

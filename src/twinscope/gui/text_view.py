@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QHBoxLayout, QW
 
 from ..core.diff.inline import InlineSpanCache, strip_eol
 from ..core.types import RowMapping, TextDiffResult
+from .folding import FoldSeg, fold_bar_label
 from .gutter import CenterGutter
 from .highlight_palette import highlight_palette
 from .theme import ViewColors, theme_name_of
@@ -14,6 +15,7 @@ from .theme import ViewColors, theme_name_of
 
 class DiffTextView(QAbstractScrollArea):
     jump_requested = Signal(int)  # +1 下一个差异 / -1 上一个
+    fold_clicked = Signal(int)  # 折叠条点击(段起点锚);TextCompareView 统一翻转
     GUTTER_W = 72
 
     def __init__(self, side: str, colors: ViewColors, parent=None) -> None:
@@ -29,6 +31,8 @@ class DiffTextView(QAbstractScrollArea):
         self._sibling: DiffTextView | None = None
         self._inline = InlineSpanCache()
         self._hunk_rows: list[int] = []
+        # 折叠投影(Task 5):fn() -> list[int | FoldSeg] | None;None=全量旧行为
+        self._visible_provider = None
         # 语法高亮(Task 2):语言 + 懒 span 缓存 + set_language 时一次缓存的配色
         self._theme_name = theme_name_of(colors)
         self._lang: str | None = None
@@ -54,7 +58,7 @@ class DiffTextView(QAbstractScrollArea):
                 rr = result.row_for_hunk(i)
                 if rr >= 0:
                     self._hunk_rows.append(rr)
-        self.verticalScrollBar().setRange(0, max(0, (result.total_rows if result else 0) - 1))
+        self._relayout_scroll()  # 投影时高度=可见项数;未接投影=total-1(恒等旧行为)
         self.verticalScrollBar().setValue(0)  # 新比较回到顶部
         self.horizontalScrollBar().setRange(0, 0)
         self.viewport().update()
@@ -112,17 +116,85 @@ class DiffTextView(QAbstractScrollArea):
 
     @property
     def first_row(self) -> int:
+        """视口顶可见项索引(未接投影时即逻辑屏行;Task 5 可见项域)。"""
         return self.verticalScrollBar().value()
+
+    @property
+    def first_logical_row(self) -> int:
+        """视口顶可见项对应的逻辑屏行(折叠条项 → 段起点锚行)。"""
+        return self.visible_index_to_row(self.first_row)
 
     def visible_rows(self) -> int:
         return max(1, self.viewport().height() // self._lh)
 
+    # ---- 可见项投影(Task 5 折叠):provider 缺省 None = 全量旧行为 ----
+    def set_visible_provider(self, fn) -> None:
+        """设置可见项来源 fn() -> list[int | FoldSeg] | None;None 恢复旧全量行为。
+
+        折叠条(FoldSeg)行的点击经 fold_clicked 上抛,由 TextCompareView 统一
+        翻转控制器后调 refresh_projection 刷新两栏。
+        """
+        self._visible_provider = fn
+        self._sel = None  # 可见域选区随投影失效
+        self._relayout_scroll()
+        self.viewport().update()
+
+    def refresh_projection(self) -> None:
+        """投影内容变化(折叠/展开/重算)后:重排滚动范围并重绘(保持滚动位)。"""
+        self._relayout_scroll()
+        self.viewport().update()
+
+    def _relayout_scroll(self) -> None:
+        n = len(self._visible())
+        self.verticalScrollBar().setRange(0, max(0, n - 1))
+
+    def _visible(self) -> list[int | FoldSeg]:
+        """可见项列表;未接投影(或投影未就绪)→ 全量屏行(旧行为)。"""
+        if self._visible_provider is not None:
+            items = self._visible_provider()
+            if items is not None:
+                return items
+        total = self._result.total_rows if self._result else 0
+        return list(range(total))
+
+    def visible_items(self) -> list[int | FoldSeg]:
+        return self._visible()
+
+    def visible_count(self) -> int:
+        return len(self._visible())
+
+    def row_to_visible_index(self, row: int) -> int:
+        """逻辑屏行 → 可见项索引(二分);行落在折叠段内 → 该折叠条项索引。"""
+        items = self._visible()
+        lo, hi = 0, len(items)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            it = items[mid]
+            s0 = it[0] if isinstance(it, tuple) else it
+            if s0 <= row:
+                lo = mid + 1
+            else:
+                hi = mid
+        return max(0, lo - 1)
+
+    def visible_index_to_row(self, vi: int) -> int:
+        """可见项索引 → 逻辑屏行(折叠条项 → 段起点锚行)。"""
+        items = self._visible()
+        if not items:
+            return 0
+        vi = max(0, min(vi, len(items) - 1))
+        item = items[vi]
+        return item[0] if isinstance(item, tuple) else item
+
     def scroll_to_row(self, row: int) -> None:
+        """滚动到逻辑屏行(签名不变;内部换算为可见项索引)。"""
         sb = self.verticalScrollBar()
-        sb.setValue(max(sb.minimum(), min(sb.maximum(), row)))
+        sb.setValue(max(sb.minimum(), min(sb.maximum(), self.row_to_visible_index(row))))
 
     def scroll_centered(self, row: int) -> None:
-        self.scroll_to_row(max(0, row - self.visible_rows() // 3))
+        vi = self.row_to_visible_index(row)
+        sb = self.verticalScrollBar()
+        sb.setValue(max(sb.minimum(), min(sb.maximum(), vi - self.visible_rows() // 3)))
 
     # ---- 差异导航 ----
     def next_diff_row(self, from_row: int) -> int | None:
@@ -140,19 +212,28 @@ class DiffTextView(QAbstractScrollArea):
         return prev
 
     # ---- 选择与复制(只读) ----
-    def _row_at_y(self, y: int) -> int:
+    def _vis_index_at_y(self, y: int) -> int:
+        """y 像素 → 可见项索引(视口顶可见项索引 + 行偏移,夹取到可见范围)。"""
         sb = self.verticalScrollBar()
-        total = self._result.total_rows if self._result else 1
-        return max(0, min(sb.value() + y // self._lh, total - 1))
+        n = len(self._visible())
+        if n == 0:
+            return 0
+        return max(0, min(sb.value() + y // self._lh, n - 1))
+
+    def _row_at_y(self, y: int) -> int:
+        """y 像素 → 逻辑屏行(折叠条行 → 段起点锚行)。"""
+        return self.visible_index_to_row(self._vis_index_at_y(y))
 
     def select_rows(self, a: int, b: int) -> None:
-        self._sel = (a, b)
+        """选择逻辑屏行 [a, b](内部按可见项索引存储,签名不变)。"""
+        self._sel = (self.row_to_visible_index(a), self.row_to_visible_index(b))
         self.viewport().update()
         if self._sibling is not None:
             self._sibling._sel = None
             self._sibling.viewport().update()
 
     def selection(self) -> tuple[int, int] | None:
+        """归一化选区(可见项索引域;未接投影时即逻辑行域)。"""
         if self._sel is None:
             return None
         a, b = self._sel
@@ -163,9 +244,13 @@ class DiffTextView(QAbstractScrollArea):
             return ""
         a, b = self.selection()
         r = self._result
+        items = self._visible()
         out: list[str] = []
-        for row in range(a, b + 1):
-            m = r.mapping[row]
+        for vi in range(max(0, a), min(b, len(items) - 1) + 1):
+            item = items[vi]
+            if isinstance(item, tuple):
+                continue  # 折叠条行不产生文本
+            m = r.mapping[item]
             ln = m.left if self._side == "left" else m.right
             if ln is None:
                 out.append("")
@@ -216,13 +301,19 @@ class DiffTextView(QAbstractScrollArea):
     # ---- 鼠标 ----
     def mousePressEvent(self, ev) -> None:
         if ev.button() == Qt.MouseButton.LeftButton:
-            row = self._row_at_y(ev.position().toPoint().y())
-            self.select_rows(row, row)
+            items = self._visible()
+            if not items:
+                return
+            item = items[self._vis_index_at_y(ev.position().toPoint().y())]
+            if isinstance(item, tuple):
+                self.fold_clicked.emit(item[0])  # 折叠条整行可点 → 上抛段起点锚
+                return
+            self.select_rows(item, item)
 
     def mouseMoveEvent(self, ev) -> None:
         if self._sel is not None and ev.buttons() & Qt.MouseButton.LeftButton:
-            row = self._row_at_y(ev.position().toPoint().y())
-            self._sel = (self._sel[0], row)
+            vi = self._vis_index_at_y(ev.position().toPoint().y())
+            self._sel = (self._sel[0], vi)
             self.viewport().update()
 
     # ---- 绘制(只画视口,spec §5.3 大文件不卡的关键) ----
@@ -243,17 +334,30 @@ class DiffTextView(QAbstractScrollArea):
         c = self._colors
         fm = self._metrics
         lh = self._lh
+        items = self._visible()
         first = self.first_row
         vis = self.visible_rows() + 1
-        total = r.total_rows
+        n = len(items)
         sel = self.selection()
         max_right = 0
-        for row in range(first, min(first + vis, total)):
-            y = (row - first) * lh
+        width = self.viewport().width()
+        for vi in range(first, min(first + vis, n)):
+            y = (vi - first) * lh
+            item = items[vi]
+            if isinstance(item, tuple):
+                # 折叠条:整行 gutter_bg + 居中文案(整行可点,点击经 fold_clicked)
+                bar_bg = QColor(c.sel) if sel is not None and sel[0] <= vi <= sel[1] \
+                    else QColor(c.gutter_bg)
+                p.fillRect(0, y, width, lh, bar_bg)
+                p.setPen(QColor(c.lineno))
+                p.drawText(QRect(0, y, width, lh),
+                           int(Qt.AlignmentFlag.AlignCenter), fold_bar_label(item))
+                continue
+            row = item
             m = r.mapping[row]
             ln = m.left if self._side == "left" else m.right
             row_bg: QColor | None = None
-            if sel is not None and sel[0] <= row <= sel[1]:
+            if sel is not None and sel[0] <= vi <= sel[1]:
                 row_bg = QColor(c.sel)
             elif m.hunk >= 0:
                 kind = self._hunk_kind(m)
@@ -325,12 +429,15 @@ class TextCompareView(QWidget):
         self._syncing = False
         self._hunk_pos = -1
         self._jumped = False
+        self._fold = None  # FoldController;attach_fold 由会话注入(Task 5)
         self.left._sibling = self.right
         self.right._sibling = self.left
         self.left.verticalScrollBar().valueChanged.connect(self._sync_from_left)
         self.right.verticalScrollBar().valueChanged.connect(self._sync_from_right)
         self.left.jump_requested.connect(self.jump_diff)
         self.right.jump_requested.connect(self.jump_diff)
+        self.left.fold_clicked.connect(self._on_fold_clicked)
+        self.right.fold_clicked.connect(self._on_fold_clicked)
         self.gutter.jump_to.connect(self._on_gutter_jump)
 
     def set_colors(self, colors: ViewColors) -> None:
@@ -358,6 +465,62 @@ class TextCompareView(QWidget):
         self.left.set_language(lang)
         self.right.set_language(lang)
 
+    # ---- 折叠(Task 5):会话注入控制器,两栏可见项投影统一来自它 ----
+    def attach_fold(self, controller) -> None:
+        """注入 FoldController 并接线两栏投影 provider(会话 _build_view 时调用)。"""
+        self._fold = controller
+        self.left.set_visible_provider(self._visible_items)
+        self.right.set_visible_provider(self._visible_items)
+
+    def _visible_items(self) -> list[int | tuple[int, int]] | None:
+        """两栏共用 provider:投影未就绪(无结果/总数不符)→ None=旧全量行为。
+
+        set_result 与 apply_fold 在同一调用栈内先后发生(中间无绘制事件),
+        总数不符仅出现在「结果已换、折叠未重放」窗口,回退全量渲染安全。
+        """
+        if self._fold is None or self.left.result is None:
+            return None
+        if self._fold.total != self.left.result.total_rows:
+            return None
+        return self._fold.visible_items()
+
+    def apply_folding(self, segments: list[tuple[int, int]], total: int) -> None:
+        """会话按阈值构建段后落地投影:set_total + on_result_replaced(锚保持)+ 刷新。"""
+        if self._fold is None:
+            return
+        self._fold.set_total(total)
+        self._fold.on_result_replaced(segments)
+        self.refresh_folding()
+
+    def refresh_folding(self) -> None:
+        """控制器状态变化后刷新两栏投影与 gutter(滚动位尽量保持)。"""
+        self.left.refresh_projection()
+        self.right.refresh_projection()
+        self._update_gutter_viewport()
+
+    def toggle_fold(self, seg_start: int) -> None:
+        if self._fold is not None:
+            self._fold.toggle(seg_start)
+            self.refresh_folding()
+
+    def collapse_all(self) -> None:
+        if self._fold is not None:
+            self._fold.collapse_all()
+            self.refresh_folding()
+
+    def expand_all(self) -> None:
+        if self._fold is not None:
+            self._fold.expand_all()
+            self.refresh_folding()
+
+    def _on_fold_clicked(self, seg_start: int) -> None:
+        self.toggle_fold(seg_start)
+
+    def _ensure_row_visible(self, row: int) -> None:
+        """导航落点若在折叠段内 → 先展开该段(Task 5 自动展开),再滚动。"""
+        if self._fold is not None and self._fold.ensure_row_visible(row):
+            self.refresh_folding()
+
     def _sync_from_left(self, v: int) -> None:
         if self._syncing:
             return
@@ -379,10 +542,11 @@ class TextCompareView(QWidget):
             self._syncing = False
 
     def _update_gutter_viewport(self) -> None:
-        self.gutter.set_viewport(self.left.first_row, self.left.visible_rows())
+        # gutter 仍按逻辑屏行定位色带:视口顶换算为逻辑行(折叠条 → 段起点锚)
+        self.gutter.set_viewport(self.left.first_logical_row, self.left.visible_rows())
         if not self._jumped:
             return
-        first = self.left.first_row
+        first = self.left.first_logical_row
         pos = -1
         for i, rr in enumerate(self.left._hunk_rows):
             if rr <= first:
@@ -418,6 +582,7 @@ class TextCompareView(QWidget):
         self._hunk_pos = pos
         self._jumped = True
         target = rows[pos]
+        self._ensure_row_visible(target)  # Task 5:落点在折叠段内 → 先展开再滚
         # 精确落点:diff 导航要求 first_row == 目标行(brief 测试锚定该语义);
         # _scroll_both 的 1/3 偏移居中会把小行号滚动到 0,与测试矛盾,故此处不用。
         self.left.scroll_to_row(target)

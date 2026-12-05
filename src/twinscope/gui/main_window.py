@@ -201,6 +201,10 @@ class MainWindow(QMainWindow):
         self.act_save.setEnabled(editing)
         self.act_copy_lr.setEnabled(editing)
         self.act_copy_rl.setEnabled(editing)
+        # 折叠全部展开/收起(Task 5):仅富路由浏览态(富视图存在)可用
+        can_fold = isinstance(cur, TextCompareSession) and cur.text_view is not None
+        self.act_expand_all.setEnabled(can_fold)
+        self.act_collapse_all.setEnabled(can_fold)
         is_folder = bool(cur and cur.can_filter)
         # 程序化同步期间阻断 toggled:避免回写 _apply_filter_menu 造成多余重过滤
         for i, act in enumerate(self._filter_actions):
@@ -360,6 +364,14 @@ class MainWindow(QMainWindow):
         self.act_edit.triggered.connect(self._toggle_edit_mode)
         m_view.addAction(self.act_edit)
 
+        # 折叠相同段(Task 5):全部展开/收起(同一 QAction 挂工具栏,富路由启用)
+        self.act_expand_all = QAction("全部展开", self)
+        self.act_expand_all.triggered.connect(self._expand_all_current)
+        m_view.addAction(self.act_expand_all)
+        self.act_collapse_all = QAction("全部收起", self)
+        self.act_collapse_all.triggered.connect(self._collapse_all_current)
+        m_view.addAction(self.act_collapse_all)
+
         m_filter = m_view.addMenu("过滤")
         self._filter_actions: list[QAction] = []
         for label, name in (
@@ -402,6 +414,9 @@ class MainWindow(QMainWindow):
         self.act_next_diff.triggered.connect(self._next_diff)
         tb.addAction(self.act_prev_diff)
         tb.addAction(self.act_next_diff)
+        # 全部展开/收起(Task 5):与视图菜单共用同一 QAction,仅富路由文本会话启用
+        tb.addAction(self.act_expand_all)
+        tb.addAction(self.act_collapse_all)
         self.act_reload = QAction("重新加载", self)
         self.act_reload.triggered.connect(lambda: self._reload_current("both"))
         tb.addAction(self.act_reload)
@@ -427,6 +442,16 @@ class MainWindow(QMainWindow):
         cur = self._current_session()
         if cur is not None and cur.can_diff_nav:
             cur.jump_diff(-1)
+
+    def _expand_all_current(self) -> None:
+        cur = self._current_session()
+        if isinstance(cur, TextCompareSession):
+            cur.expand_all()
+
+    def _collapse_all_current(self) -> None:
+        cur = self._current_session()
+        if isinstance(cur, TextCompareSession):
+            cur.collapse_all()
 
     def _set_theme(self, name: str, save: bool = True) -> None:
         self._theme = name
@@ -462,6 +487,11 @@ class MainWindow(QMainWindow):
         for s in self._sessions:
             if hasattr(s, "set_highlight_enabled"):
                 s.set_highlight_enabled(on)
+        # 折叠阈值广播(Task 5):按新阈值重建各富会话折叠段(展开态按段起点锚保持)
+        threshold = int(opts.get("appearance/fold_threshold", 3))
+        for s in self._sessions:
+            if isinstance(s, TextCompareSession) and s.text_view is not None:
+                s.apply_fold(threshold)
         if save:
             s = _settings()
             for key in OPTION_DEFAULTS:
@@ -740,6 +770,8 @@ class MainWindow(QMainWindow):
         session._text_cache = {"left": l_text, "right": r_text}  # 编辑态原文缓存(Task 3)
         session._encodings = {"left": l_enc, "right": r_enc}  # Task 4 另存为用
         session.set_result(result)
+        # 折叠相同段(Task 5):按当前选项阈值应用(≥阈值段收拢,导航自动展开)
+        session.apply_fold(int(load_options().get("appearance/fold_threshold", 3)))
         if result.identical:
             self.statusBar().showMessage("两个文件相同")
         else:

@@ -17,6 +17,7 @@ from ..app.loader import load_text_side
 from ..app.scratch import cleanup_scratch
 from ..core.types import CompareOptions, DiffOptions
 from .folder_view import FolderView
+from .folding import FoldController, build_fold_segments
 from .text_view import TextCompareView
 from .theme import ViewColors
 from .triple_view import TripleTextView
@@ -238,6 +239,10 @@ class TextCompareSession(SessionView):
         self._drop_handler = None
         # TEXT_COMPARE 换文件来源前的确认钩子(「切换该侧来源为文件?」),主窗口注入
         self._confirm_switch = None
+        # 折叠相同段(Task 5):控制器随会话持有,富视图经 attach_fold 共享同一实例;
+        # _fold_threshold 记录上次应用阈值(None=尚未应用,set_result 不自动折叠)
+        self.fold = FoldController([])
+        self._fold_threshold: int | None = None
         self.setAcceptDrops(True)
         self._build_view()
 
@@ -270,6 +275,7 @@ class TextCompareSession(SessionView):
             self.editor_view = None
             self.text_view = TextCompareView(self._colors, self)
             self.text_view.status_message.connect(self.statusMessage)
+            self.text_view.attach_fold(self.fold)  # Task 5:折叠投影接线(共享控制器)
             self._view = self.text_view
         else:
             # 延迟导入:blank_text_view 反向依赖 SessionView,避免循环(同 path_row 模式)
@@ -402,6 +408,35 @@ class TextCompareSession(SessionView):
         if self.text_view is not None:
             self.text_view.set_result(result)
         self._apply_languages()  # 换源/重比后语言可能变化(Task 2)
+        # 尾部重放折叠(Task 5):已应用过阈值时按段起点锚重建投影(首次不自动折叠)
+        if self._fold_threshold is not None:
+            self.apply_fold(self._fold_threshold)
+
+    # ---- 折叠相同段(Task 5):富路由 only,编辑器路由不折叠 ----
+    def apply_fold(self, threshold: int) -> None:
+        """按阈值重建折叠段并落地视图投影(≥阈值段收拢;展开态按段起点锚保持)。
+
+        记录阈值供后续 set_result 尾部重放;主窗 _text_done 在结果就绪后按选项
+        调用,选项对话框即时预览广播亦复用。
+        """
+        self._fold_threshold = int(threshold)
+        tv = self.text_view
+        if tv is None or tv.left.result is None:
+            return
+        result = tv.left.result
+        if result.identical:
+            tv.apply_folding([], result.total_rows)  # 全同文件:整文件一段,折叠无意义
+            return
+        tv.apply_folding(build_fold_segments(result.mapping, int(threshold)),
+                         result.total_rows)
+
+    def collapse_all(self) -> None:
+        if self.text_view is not None:
+            self.text_view.collapse_all()
+
+    def expand_all(self) -> None:
+        if self.text_view is not None:
+            self.text_view.expand_all()
 
     def _apply_languages(self) -> None:
         """按各侧来源扩展名设置语法高亮语言(Task 2)。
