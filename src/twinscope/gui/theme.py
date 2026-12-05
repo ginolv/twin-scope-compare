@@ -50,8 +50,12 @@ def _palette(window: str, base: str, text: str, hl: str, hl_text: str) -> QPalet
     return p
 
 
-_LIGHT_PAL = lambda: _palette("#f3f3f3", "#ffffff", "#1e1e1e", "#3574f0", "#ffffff")
-_DARK_PAL = lambda: _palette("#2b2b2b", "#1e1e1e", "#d4d4d4", "#2f5fb0", "#ffffff")
+def _LIGHT_PAL():
+    return _palette("#f3f3f3", "#ffffff", "#1e1e1e", "#3574f0", "#ffffff")
+
+
+def _DARK_PAL():
+    return _palette("#2b2b2b", "#1e1e1e", "#d4d4d4", "#2f5fb0", "#ffffff")
 
 
 def apply_theme(app, name: str) -> None:

@@ -55,14 +55,14 @@ class TestScanner:
             FolderScanner().scan_side(str(tmp_path / "nope"), BUILT_IN["default"])
 
     def test_compare_basic(self, tmp_path):
-        l = tmp_path / "l"
-        r = tmp_path / "r"
-        _mk(str(l), {"same.txt": "x", "diff.txt": "one", "onlyleft.txt": "o",
+        lp = tmp_path / "l"
+        rp = tmp_path / "r"
+        _mk(str(lp), {"same.txt": "x", "diff.txt": "one", "onlyleft.txt": "o",
                       "sub/inner.txt": "i"})
-        _mk(str(r), {"same.txt": "x", "diff.txt": "two", "onlyright.txt": "o",
+        _mk(str(rp), {"same.txt": "x", "diff.txt": "two", "onlyright.txt": "o",
                       "sub/inner.txt": "j"})
         res = FolderScanner().compare(
-            str(l), str(r), T.CompareOptions(mode=T.CompareMode.CONTENT),
+            str(lp), str(rp), T.CompareOptions(mode=T.CompareMode.CONTENT),
             BUILT_IN["default"],
         )
         by = {row.relpath: row for row in res.rows}
@@ -78,31 +78,31 @@ class TestScanner:
         assert res.stats.same == 2  # same.txt + sub 目录本身
 
     def test_exclude_dir_and_globs(self, tmp_path):
-        l = tmp_path / "l"
-        r = tmp_path / "r"
-        _mk(str(l), {"a.txt": "1", "build/x.txt": "2", "b.log": "3"})
-        _mk(str(r), {"a.txt": "1", "build/y.txt": "2", "b.log": "3"})
+        lp = tmp_path / "l"
+        rp = tmp_path / "r"
+        _mk(str(lp), {"a.txt": "1", "build/x.txt": "2", "b.log": "3"})
+        _mk(str(rp), {"a.txt": "1", "build/y.txt": "2", "b.log": "3"})
         rules = RuleSet(rule_id="t", exclude_globs=("*.log",), exclude_dir_globs=("build",))
         res = FolderScanner().compare(
-            str(l), str(r), T.CompareOptions(mode=T.CompareMode.SIZE), rules
+            str(lp), str(rp), T.CompareOptions(mode=T.CompareMode.SIZE), rules
         )
         rels = set(res.index_by_relpath())
         assert rels == {"a.txt"}
 
     def test_cancel(self, tmp_path):
-        l = tmp_path / "l"
-        _mk(str(l), {"a.txt": "1"})
+        lp = tmp_path / "l"
+        _mk(str(lp), {"a.txt": "1"})
         tk = T.CancellationToken()
         tk.cancel()
         with pytest.raises(T.CancelledError):
-            FolderScanner().scan_side(str(l), BUILT_IN["default"], token=tk)
+            FolderScanner().scan_side(str(lp), BUILT_IN["default"], token=tk)
 
     def test_unreadable_subdir_degrades(self, tmp_path, monkeypatch):
         import os as _os
-        l = tmp_path / "l"
-        r = tmp_path / "r"
-        _mk(str(l), {"a.txt": "1", "locked/x.txt": "2"})
-        _mk(str(r), {"a.txt": "1", "locked/x.txt": "2"})
+        lp = tmp_path / "l"
+        rp = tmp_path / "r"
+        _mk(str(lp), {"a.txt": "1", "locked/x.txt": "2"})
+        _mk(str(rp), {"a.txt": "1", "locked/x.txt": "2"})
         real = _os.scandir
 
         def fake_scandir(path):
@@ -112,7 +112,7 @@ class TestScanner:
 
         monkeypatch.setattr("twinscope.core.scan.scanner.os.scandir", fake_scandir)
         res = FolderScanner().compare(
-            str(l), str(r), T.CompareOptions(mode=T.CompareMode.SIZE), BUILT_IN["default"]
+            str(lp), str(rp), T.CompareOptions(mode=T.CompareMode.SIZE), BUILT_IN["default"]
         )
         by = {row.relpath: row for row in res.rows}
         assert by["locked"].status is T.EntryStatus.ERROR

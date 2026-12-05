@@ -69,6 +69,7 @@ def test_diff_ids_cancelled_token():
 
     tk = CancellationToken()
     tk.cancel()
-    a = _ids(["a", "b"]); b = _ids(["x", "y"])
+    a = _ids(["a", "b"])
+    b = _ids(["x", "y"])
     with pytest.raises(CancelledError):
         diff_ids(a, b, token=tk)

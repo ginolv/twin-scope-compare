@@ -27,7 +27,6 @@ def test_gbk_fallback():
 
 
 def test_latin1_never_fails():
-    raw = bytes([0xFF, 0xFE, 0x00])[:2] + b"abc"  # 非法 utf-8/gbk 序列兜底
     r = decode_bytes(bytes(range(0x80, 0x100)))
     assert isinstance(r.text, str)
 

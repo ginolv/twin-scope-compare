@@ -21,35 +21,35 @@ def _to_os_path(root: str, relpath: str) -> str:
 
 
 def classify_entry(
-    l: VfsEntry | None,
-    r: VfsEntry | None,
+    left: VfsEntry | None,
+    right: VfsEntry | None,
     opt: CompareOptions,
     left_root: str = "",
     right_root: str = "",
     token: CancellationToken | None = None,
 ) -> EntryStatus:
-    if l is None and r is None:
+    if left is None and right is None:
         raise ValueError("两侧均为空")
-    if l is None:
+    if left is None:
         return EntryStatus.RIGHT_ONLY
-    if r is None:
+    if right is None:
         return EntryStatus.LEFT_ONLY
-    if l.size < 0 or r.size < 0:
+    if left.size < 0 or right.size < 0:
         return EntryStatus.ERROR
-    if l.is_dir != r.is_dir:
+    if left.is_dir != right.is_dir:
         return EntryStatus.DIFFERENT
-    if l.is_dir:
+    if left.is_dir:
         return EntryStatus.SAME
     if opt.mode is CompareMode.SIZE:
-        return EntryStatus.SAME if l.size == r.size else EntryStatus.DIFFERENT
-    if l.size != r.size:
+        return EntryStatus.SAME if left.size == right.size else EntryStatus.DIFFERENT
+    if left.size != right.size:
         return EntryStatus.DIFFERENT  # 大小门闩:TIMESTAMP/BINARY/CONTENT 共用
     if opt.mode is CompareMode.TIMESTAMP:
         tol = int(opt.tolerance_sec * 1_000_000_000)
-        return EntryStatus.SAME if abs(l.mtime_ns - r.mtime_ns) <= tol else EntryStatus.DIFFERENT
+        return EntryStatus.SAME if abs(left.mtime_ns - right.mtime_ns) <= tol else EntryStatus.DIFFERENT
     limit = opt.quick_hash_bytes if opt.mode is CompareMode.BINARY else None
-    h1 = file_hash(_to_os_path(left_root, l.relpath), limit=limit, token=token)
-    h2 = file_hash(_to_os_path(right_root, r.relpath), limit=limit, token=token)
+    h1 = file_hash(_to_os_path(left_root, left.relpath), limit=limit, token=token)
+    h2 = file_hash(_to_os_path(right_root, right.relpath), limit=limit, token=token)
     return EntryStatus.SAME if h1 == h2 else EntryStatus.DIFFERENT
 
 
@@ -129,11 +129,11 @@ class FolderScanner:
         rows: list[AlignedRow] = []
         stats = FolderStats()
         for rel in sorted(set(lm) | set(rm)):
-            l, r = lm.get(rel), rm.get(rel)
-            status = classify_entry(l, r, opt, left_root, right_root, token)
+            lentry, rentry = lm.get(rel), rm.get(rel)
+            status = classify_entry(lentry, rentry, opt, left_root, right_root, token)
             name = rel.rsplit("/", 1)[-1]
-            is_dir = (l or r).is_dir
-            rows.append(AlignedRow(rel, name, is_dir, status, l, r))
+            is_dir = (lentry or rentry).is_dir
+            rows.append(AlignedRow(rel, name, is_dir, status, lentry, rentry))
             if status is EntryStatus.SAME:
                 stats.same += 1
             elif status is EntryStatus.DIFFERENT:

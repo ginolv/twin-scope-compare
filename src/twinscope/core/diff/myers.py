@@ -94,10 +94,10 @@ def diff_ids(
         pxx = vd[pk]
         pyy = pxx - pk
         if pk == k - 1:
-            mx, my = pxx + 1, pyy
+            mx = pxx + 1
             op = "-"
         else:
-            mx, my = pxx, pyy + 1
+            mx = pxx
             op = "+"
         # steps 整体倒序收集:段内时序为 编辑步→蛇行,故此处先记蛇行后记编辑步,
         # reversed 后即恢复正确时序(此前先记编辑步会产生时序颠倒的坏脚本)

@@ -175,9 +175,9 @@ class MainWindow(QMainWindow):
         if isinstance(view, TextCompareSession):
             view.dirtyChanged.connect(lambda _d, v=view: self._refresh_tab_title(v))
         if isinstance(view, FolderSession):
-            view.openTextCompare.connect(lambda l, r: self._create_text_session(
-                SideSource.file(l), SideSource.file(r),
-                kind=SessionKind.TEXT, title_hint=os.path.basename(l),
+            view.openTextCompare.connect(lambda lp, rp: self._create_text_session(
+                SideSource.file(lp), SideSource.file(rp),
+                kind=SessionKind.TEXT, title_hint=os.path.basename(lp),
             ))
             view._confirm_rescan = False  # 拖放重设根目录才需要确认,初始无需
         if isinstance(view, TextCompareSession):
@@ -565,27 +565,27 @@ class MainWindow(QMainWindow):
             pass
         w.deleteLater()
 
-    def _create_folder_session(self, l: str, r: str) -> None:
-        l, r = l.strip(), r.strip()
-        if not os.path.isdir(l):
-            self.statusBar().showMessage(f"左侧目录不存在:{l}")
+    def _create_folder_session(self, lp: str, rp: str) -> None:
+        lp, rp = lp.strip(), rp.strip()
+        if not os.path.isdir(lp):
+            self.statusBar().showMessage(f"左侧目录不存在:{lp}")
             return
-        if not os.path.isdir(r):
-            self.statusBar().showMessage(f"右侧目录不存在:{r}")
+        if not os.path.isdir(rp):
+            self.statusBar().showMessage(f"右侧目录不存在:{rp}")
             return
         session = FolderSession(self._colors)
-        session.left_root, session.right_root = l, r
+        session.left_root, session.right_root = lp, rp
         session.title = self._title_for(SessionKind.FOLDER, "文件夹比较")
         self._add_session(session)
         session.rerunRequested.emit()
 
     def _start_folder_scan(self, session: FolderSession) -> None:
-        l, r = session.left_root, session.right_root
+        l_root, r_root = session.left_root, session.right_root
         self._worker_cleanup()
         self._generation += 1
         gen = self._generation
-        push_recent("folder", l)
-        push_recent("folder", r)
+        push_recent("folder", l_root)
+        push_recent("folder", r_root)
         scanner = FolderScanner()
         if session.opt is None:
             # 新会话首扫:取选项对话框的默认模式/容差并钉住(FR-14-07);
@@ -599,7 +599,7 @@ class MainWindow(QMainWindow):
         opt = session.opt
         rules = BUILT_IN["default"]
         worker = Worker(
-            lambda token, progress: scanner.compare(l, r, opt, rules, token, progress)
+            lambda token, progress: scanner.compare(l_root, r_root, opt, rules, token, progress)
         )
         worker.progressed.connect(lambda d, t, m: self.statusBar().showMessage(m))
         worker.done.connect(lambda res, g=gen, s=session: self._folder_done(res, g, s))
@@ -758,12 +758,12 @@ class MainWindow(QMainWindow):
 
     # ---- 表格比较(phase2 §5):TABLE 会话,worker 双表解析对齐 ----
     def _create_table_session(self, params: dict) -> None:
-        l, r = str(params.get("l", "")), str(params.get("r", ""))
-        for label, p in (("左侧", l), ("右侧", r)):
+        lp, rp = str(params.get("l", "")), str(params.get("r", ""))
+        for label, p in (("左侧", lp), ("右侧", rp)):
             if not os.path.isfile(p):
                 self.statusBar().showMessage(f"{label}文件不存在:{p}")
                 return
-        if not self._table_big_file_confirm(l, r):
+        if not self._table_big_file_confirm(lp, rp):
             return
         params = dict(params)
         params["title"] = self._title_for(SessionKind.TABLE, "表格比较")
@@ -773,7 +773,7 @@ class MainWindow(QMainWindow):
 
     def _run_table_session(self, session: TableSession) -> None:
         p = session.params
-        l, r = str(p.get("l", "")), str(p.get("r", ""))
+        lp, rp = str(p.get("l", "")), str(p.get("r", ""))
         delimiter, mode = str(p.get("delimiter", ",")), str(p.get("mode", "row"))
         key_col = int(p.get("key_col", 0))
         self._worker_cleanup()
@@ -781,7 +781,7 @@ class MainWindow(QMainWindow):
         gen = self._generation
         # recents 规则(申报):表格会话不进最近列表 —— 无 recents 键,重开经首页卡片/新建菜单
         worker = Worker(
-            lambda token, progress: self._table_task(l, r, delimiter, mode, key_col, token)
+            lambda token, progress: self._table_task(lp, rp, delimiter, mode, key_col, token)
         )
         worker.progressed.connect(lambda d, t, m: self.statusBar().showMessage(m))
         worker.done.connect(lambda res, g=gen, s=session: self._table_done(res, g, s))
@@ -793,10 +793,10 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _table_task(
-        l: str, r: str, delimiter: str, mode: str, key_col: int, token
+        lp: str, rp: str, delimiter: str, mode: str, key_col: int, token
     ) -> TableDiffResult:
-        ta = parse_table(l, delimiter, None, token)  # encoding=None → loader 同源探测
-        tb = parse_table(r, delimiter, None, token)
+        ta = parse_table(lp, delimiter, None, token)  # encoding=None → loader 同源探测
+        tb = parse_table(rp, delimiter, None, token)
         return align_tables(ta, tb, mode, key_col)
 
     def _table_done(self, result: TableDiffResult, gen: int, session: TableSession) -> None:
@@ -816,10 +816,10 @@ class MainWindow(QMainWindow):
             return
         self._show_error("表格比较失败", msg)
 
-    def _table_big_file_confirm(self, l: str, r: str) -> bool:
+    def _table_big_file_confirm(self, lp: str, rp: str) -> bool:
         """大表确认:表字节 >50MB 走 _big_file_confirm 同款确认(表格无 loader opt → 返回 bool)。"""
         cap = 50 * 1024 * 1024
-        over = [p for p in (l, r) if os.path.getsize(p) > cap]
+        over = [p for p in (lp, rp) if os.path.getsize(p) > cap]
         if not over:
             return True
         ans = QMessageBox.question(
@@ -906,25 +906,25 @@ class MainWindow(QMainWindow):
         elif len(paths) == 1:
             self.statusBar().showMessage("请选择两个图片文件")
 
-    def _create_image_session(self, l: str, r: str) -> None:
-        for p in (l, r):
+    def _create_image_session(self, lp: str, rp: str) -> None:
+        for p in (lp, rp):
             if not os.path.isfile(p):
                 self.statusBar().showMessage(f"文件不存在:{p}")
                 return
         session = ImageSessionView(self._colors)
         session.title = self._title_for(SessionKind.IMAGE, "图片比较")
-        session.params = (l, r)
+        session.params = (lp, rp)
         self._add_session(session)
         self._run_image_session(session)
 
     def _run_image_session(self, session, allow_large: bool = False) -> None:
-        l, r = session.params
+        lp, rp = session.params
         self._worker_cleanup()
         self._generation += 1
         gen = self._generation
         tol = session.slider.value()
         worker = Worker(
-            lambda token, progress: self._image_task(l, r, tol, token, allow_large)
+            lambda token, progress: self._image_task(lp, rp, tol, token, allow_large)
         )
         worker.progressed.connect(lambda d, t, m: self.statusBar().showMessage(m))
         worker.done.connect(lambda res, g=gen, s=session: self._image_done(res, g, s))
@@ -935,9 +935,9 @@ class MainWindow(QMainWindow):
         worker.start()
 
     @staticmethod
-    def _image_task(l: str, r: str, tol: int, token, allow_large: bool = False) -> object:
-        a = load_image_array(l, token, allow_large=allow_large)
-        b = load_image_array(r, token, allow_large=allow_large)
+    def _image_task(lp: str, rp: str, tol: int, token, allow_large: bool = False) -> object:
+        a = load_image_array(lp, token, allow_large=allow_large)
+        b = load_image_array(rp, token, allow_large=allow_large)
         return (a, b, diff_images(a, b, tol, AlignMode.TOP_LEFT))
 
     def _image_done(self, result, gen: int, session) -> None:

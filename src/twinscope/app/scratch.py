@@ -12,12 +12,12 @@ _BASE = "twinscope-scratch"
 def new_scratch_pair() -> tuple[str, str, str]:
     d = os.path.join(tempfile.gettempdir(), _BASE, f"{os.getpid()}-{uuid.uuid4().hex[:8]}")
     os.makedirs(d, exist_ok=True)
-    l = os.path.join(d, "left.txt")
-    r = os.path.join(d, "right.txt")
-    for p in (l, r):
+    lp = os.path.join(d, "left.txt")
+    rp = os.path.join(d, "right.txt")
+    for p in (lp, rp):
         with open(p, "w", encoding="utf-8"):
             pass
-    return l, r, d
+    return lp, rp, d
 
 
 def new_scratch_side() -> tuple[str, str]:
