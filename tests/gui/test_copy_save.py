@@ -10,13 +10,12 @@
 """
 import builtins
 
-from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QShortcut, QTextCursor
 from PySide6.QtWidgets import QMessageBox
 
-from twinscope.gui import main_window as mw
 from twinscope.gui.session import SessionKind, SideSource, TextCompareSession
 from twinscope.gui.theme import view_colors
+from tests.gui.helpers import make_mw, stub_question as _stub_question, two_files
 
 # save_side 直接调用内建 open(不经模块属性),拦截须打在 builtins 上;
 # 只拦写模式,读(loader 探测/对话框)放行
@@ -29,37 +28,9 @@ def _boom_open(path, mode="r", *a, **k):
     return _REAL_OPEN(path, mode, *a, **k)
 
 
-class FakeWorker(QObject):
-    """替身 Worker:只保留信号挂接面,不发线程(同 test_edit_mode 模式)。"""
-
-    progressed = Signal(int, int, str)
-    done = Signal(object)
-    failed = Signal(str)
-    was_cancelled = Signal()
-
-    def __init__(self, *a, **k) -> None:
-        super().__init__()
-
-    def start(self) -> None:
-        pass
-
-    def cancel(self) -> None:
-        pass
-
-    def isRunning(self) -> bool:
-        return False
-
-    def wait(self, ms: int = 0) -> bool:
-        return True
-
-
 def _files(tmp_path, ext="txt"):
     # newline="\n":钉住 LF,断言不经平台换行翻译(与 test_edit_mode 一致)
-    a = tmp_path / f"a.{ext}"
-    a.write_text("alpha\nbeta\n", encoding="utf-8", newline="\n")
-    b = tmp_path / f"b.{ext}"
-    b.write_text("alpha\ngamma\n", encoding="utf-8", newline="\n")
-    return str(a), str(b)
+    return two_files(tmp_path, "alpha\nbeta\n", "alpha\ngamma\n", ext=ext)
 
 
 def _rich_session(tmp_path, **kw):
@@ -71,16 +42,6 @@ def _rich_session(tmp_path, **kw):
     )
 
 
-def _stub_question(monkeypatch, answer):
-    """QMessageBox.question 替身:返回预设按钮并记录调用。"""
-    calls: list = []
-    monkeypatch.setattr(
-        QMessageBox, "question",
-        staticmethod(lambda *a, **k: (calls.append(a), answer)[1]),
-    )
-    return calls
-
-
 def _stub_save_file_dialog(monkeypatch, result: str):
     """QFileDialog.getSaveFileName 替身(blank_text_view 方法内 import 该类)。"""
     from PySide6.QtWidgets import QFileDialog
@@ -89,13 +50,6 @@ def _stub_save_file_dialog(monkeypatch, result: str):
         QFileDialog, "getSaveFileName",
         staticmethod(lambda *a, **k: (result, "")),
     )
-
-
-def _window(qapp, monkeypatch):
-    monkeypatch.setattr(mw, "Worker", FakeWorker)
-    w = mw.MainWindow()
-    yield w
-    w.close()
 
 
 def _editing_session(tmp_path):
@@ -329,7 +283,7 @@ def test_save_failure_returns_failed_and_reports(qapp, tmp_path, monkeypatch):
 
 def test_save_current_saves_both_sides_clears_dirty_marker(qapp, tmp_path, monkeypatch):
     a, b = _files(tmp_path)
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
     s = w._sessions[0]
     w._toggle_edit_mode()
@@ -347,7 +301,7 @@ def test_save_current_saves_both_sides_clears_dirty_marker(qapp, tmp_path, monke
 def test_save_current_no_target_hints_then_saved_summary(qapp, tmp_path, monkeypatch):
     """Fix round 2:no-target 不阻断 —— 提示后继续保存下一侧;至少一侧落盘 →「已保存」收尾。"""
     a, _ = _files(tmp_path)
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     s = TextCompareSession(
         view_colors("light"), SideSource.file(a), SideSource.clipboard("clip\n"),
         kind=SessionKind.TEXT_COMPARE, title="t",
@@ -366,7 +320,7 @@ def test_save_current_no_target_hints_then_saved_summary(qapp, tmp_path, monkeyp
 
 def test_save_current_not_editing_returns_none(qapp, tmp_path, monkeypatch):
     a, b = _files(tmp_path)
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
     before = w.statusBar().currentMessage()
     assert w._save_current() is None, "浏览态无编辑器文本可保存"
@@ -375,7 +329,7 @@ def test_save_current_not_editing_returns_none(qapp, tmp_path, monkeypatch):
 
 def test_act_save_and_copy_context_matrix(qapp, tmp_path, monkeypatch):
     a, b = _files(tmp_path)
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
     s = w._sessions[0]
     acts = (w.act_save, w.act_copy_lr, w.act_copy_rl)
@@ -386,14 +340,14 @@ def test_act_save_and_copy_context_matrix(qapp, tmp_path, monkeypatch):
     w._toggle_edit_mode()  # 干净退出 → browse
     assert all(not act.isEnabled() for act in acts)
     # 非文本会话:禁用
-    l = tmp_path / "l"
-    l.mkdir()
-    w._create_folder_session(str(l), str(l))
+    lp = tmp_path / "l"
+    lp.mkdir()
+    w._create_folder_session(str(lp), str(lp))
     assert all(not act.isEnabled() for act in acts)
 
 
 def test_save_and_copy_shortcuts_installed(qapp, monkeypatch):
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     assert w.act_save.text() == "保存"
     assert w.act_copy_lr.text() == "→ 复制到右侧"
     assert w.act_copy_rl.text() == "← 复制到左侧"
@@ -403,13 +357,13 @@ def test_save_and_copy_shortcuts_installed(qapp, monkeypatch):
 
 def test_copy_attempt_in_browse_shows_hint(qapp, tmp_path, monkeypatch):
     a, b = _files(tmp_path)
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
     w._copy_to_other_side("left")  # 浏览态尝试
     assert w.statusBar().currentMessage() == "进入编辑模式(F4)后可复制到对侧"
-    l = tmp_path / "l"
-    l.mkdir()
-    w._create_folder_session(str(l), str(l))
+    lp = tmp_path / "l"
+    lp.mkdir()
+    w._create_folder_session(str(lp), str(lp))
     w._copy_to_other_side("right")  # 非文本会话:同样提示
     assert w.statusBar().currentMessage() == "进入编辑模式(F4)后可复制到对侧"
 
@@ -428,7 +382,7 @@ def test_copy_side_forwarded_via_session(qapp, tmp_path):
 
 def test_confirm_discard_save_and_continue_proceeds(qapp, tmp_path, monkeypatch):
     a, b = _files(tmp_path)
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
     s = w._sessions[0]
     w._toggle_edit_mode()
@@ -443,7 +397,7 @@ def test_confirm_discard_save_and_continue_proceeds(qapp, tmp_path, monkeypatch)
 def test_confirm_discard_save_failed_stays_editing(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(builtins, "open", _boom_open)  # 同上:内建拦截,写模式炸
     a, b = _files(tmp_path)
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
     s = w._sessions[0]
     w._toggle_edit_mode()
@@ -455,7 +409,7 @@ def test_confirm_discard_save_failed_stays_editing(qapp, tmp_path, monkeypatch):
 
 def test_confirm_discard_discard_and_cancel_regression(qapp, tmp_path, monkeypatch):
     a, b = _files(tmp_path)
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
     s = w._sessions[0]
     w._toggle_edit_mode()
@@ -469,7 +423,7 @@ def test_confirm_discard_discard_and_cancel_regression(qapp, tmp_path, monkeypat
 
 def test_close_session_save_and_continue(qapp, tmp_path, monkeypatch):
     a, b = _files(tmp_path)
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
     s = w._sessions[0]
     w._toggle_edit_mode()
@@ -519,7 +473,7 @@ def _editor_route_session(w, tmp_path, left_src, right_src):
 def test_save_current_no_target_left_continues_to_right(qapp, tmp_path, monkeypatch):
     """Critical:左=clipboard(无保存目标)不得阻断右侧落盘 —— Ctrl+S 须能持久化右(文件)侧。"""
     _, b = _files(tmp_path)
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     s = _editor_route_session(w, tmp_path, SideSource.clipboard("clip\n"), SideSource.file(b))
     s.editor_view.right_edit.setPlainText("alpha\nGAMMA\n")
     msgs: list = []
@@ -535,7 +489,7 @@ def test_save_current_no_target_left_continues_to_right(qapp, tmp_path, monkeypa
 def test_confirm_discard_save_with_no_target_side_persists_other(qapp, tmp_path, monkeypatch):
     """Critical:「保存并继续」在一侧 no-target 时须先落盘另一侧再放行(browse 重建按盘读)。"""
     _, b = _files(tmp_path)
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     s = _editor_route_session(w, tmp_path, SideSource.clipboard("clip\n"), SideSource.file(b))
     s.editor_view.right_edit.setPlainText("alpha\nGAMMA\n")
     _stub_question(monkeypatch, QMessageBox.StandardButton.Save)
@@ -547,7 +501,7 @@ def test_confirm_discard_save_with_no_target_side_persists_other(qapp, tmp_path,
 
 def test_confirm_discard_save_all_no_target_stays_editing(qapp, tmp_path, monkeypatch):
     """Critical:全部侧 no-target(什么都没落盘)不得视同已保存放行 → 留在编辑态保持脏。"""
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     s = _editor_route_session(
         w, tmp_path, SideSource.clipboard("c1\n"), SideSource.clipboard("c2\n")
     )
@@ -558,7 +512,7 @@ def test_confirm_discard_save_all_no_target_stays_editing(qapp, tmp_path, monkey
 
 
 def test_save_current_all_no_target_hints_once_stays_dirty(qapp, tmp_path, monkeypatch):
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     s = _editor_route_session(
         w, tmp_path, SideSource.clipboard("c1\n"), SideSource.clipboard("c2\n")
     )
@@ -575,7 +529,7 @@ def test_save_current_all_no_target_hints_once_stays_dirty(qapp, tmp_path, monke
 def test_save_current_partial_failure_keeps_other_side_dirty(qapp, tmp_path, monkeypatch):
     """Important 2:左保存成功右失败 → 右侧未保存编辑仍须受 ● 保护(不得整视图置净)。"""
     a, b = _files(tmp_path)
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
     s = w._sessions[0]
     w._toggle_edit_mode()

@@ -1,5 +1,19 @@
 """Task 9:鼠标拖放(纯函数决策 + 会话内半区补侧/重设根)。"""
+
+from PySide6.QtCore import QEvent, QMimeData, QPointF, Qt, QUrl
+from PySide6.QtGui import QDropEvent
+
+from twinscope.gui import main_window as mw
 from twinscope.gui.drops import classify_drop, side_at_x
+from twinscope.gui.home import HomeWidget
+from twinscope.gui.session import (
+    FolderSession,
+    SessionKind,
+    SideSource,
+    TextCompareSession,
+)
+from twinscope.gui.theme import view_colors
+from tests.gui.helpers import stub_dialog, wait_until
 
 
 def test_two_folders(tmp_path):
@@ -45,36 +59,36 @@ def test_folder_session_handle_drop(qapp, tmp_path):
     from twinscope.gui.session import FolderSession
     from twinscope.gui.theme import view_colors
 
-    l = tmp_path / "l"
-    r = tmp_path / "r"
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
     other = tmp_path / "other"
-    for d in (l, r, other):
+    for d in (lp, rp, other):
         d.mkdir()
     s = FolderSession(view_colors("light"))
-    s.left_root, s.right_root = str(l), str(r)
+    s.left_root, s.right_root = str(lp), str(rp)
     assert s.handle_drop(str(other), "right") == "ok-folder"
     assert s.right_root == str(other)
     assert s.handle_drop(str(tmp_path / "file.txt"), "left") == "hint-folder-only"
 
 
 def test_folder_session_pending_root_and_cancel_guard(qapp, tmp_path):
-    l = tmp_path / "l"
-    r = tmp_path / "r"
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
     other = tmp_path / "other"
-    for d in (l, r, other):
+    for d in (lp, rp, other):
         d.mkdir()
     s = FolderSession(view_colors("light"))
-    s.left_root, s.right_root = str(l), str(r)
+    s.left_root, s.right_root = str(lp), str(rp)
     assert s.cancel_root_reset() == ""  # 无待回滚 → 安全 no-op
-    assert s.left_root == str(l) and s.right_root == str(r)
+    assert s.left_root == str(lp) and s.right_root == str(rp)
     s.handle_drop(str(other), "right")
-    assert s._pending_root == ("right", str(r))  # 替换前捕获旧根,供拒绝时回滚
+    assert s._pending_root == ("right", str(rp))  # 替换前捕获旧根,供拒绝时回滚
     assert s.cancel_root_reset() == "已取消重设根目录"
-    assert s.right_root == str(r) and s._pending_root is None
+    assert s.right_root == str(rp) and s._pending_root is None
     s.handle_drop(str(other), "left")
-    assert s._pending_root == ("left", str(l))
+    assert s._pending_root == ("left", str(lp))
     assert s.cancel_root_reset() == "已取消重设根目录"
-    assert s.left_root == str(l) and s._pending_root is None
+    assert s.left_root == str(lp) and s._pending_root is None
 
 
 def test_text_session_handle_drop(qapp, tmp_path):
@@ -96,30 +110,6 @@ def test_text_session_handle_drop(qapp, tmp_path):
 
 
 # ---- 以下为接线测试:合成 QMimeData 直接调用 dropEvent(无需真实 OS 拖拽) ----
-import time
-
-from PySide6.QtCore import QEvent, QMimeData, QPointF, Qt, QUrl
-from PySide6.QtGui import QDropEvent
-
-from twinscope.gui import main_window as mw
-from twinscope.gui.home import HomeWidget
-from twinscope.gui.session import (
-    FolderSession,
-    SessionKind,
-    SideSource,
-    TextCompareSession,
-)
-from twinscope.gui.theme import view_colors
-
-
-def _wait_until(pred, qapp, timeout_s: float = 10.0) -> None:
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        qapp.processEvents()
-        if pred():
-            return
-        time.sleep(0.02)
-    raise AssertionError("等待超时")
 
 
 def _url_mime(paths: list[str]) -> QMimeData:
@@ -233,7 +223,7 @@ def test_home_drop_two_folders_creates_folder_session(qapp, tmp_path):
     assert w.stack.currentWidget() is w.tabs
     assert w._sessions[0].left_root == str(a)  # 拖放顺序:左 → 右
     assert w._sessions[0].right_root == str(b)
-    _wait_until(lambda: w._sessions[0].folder_view.model().rowCount() == 1, qapp)
+    wait_until(lambda: w._sessions[0].folder_view.model().rowCount() == 1, qapp)
 
 
 def test_home_drop_two_files_creates_text_session(qapp, tmp_path):
@@ -247,46 +237,21 @@ def test_home_drop_two_files_creates_text_session(qapp, tmp_path):
     s = w._sessions[0]
     assert s.kind is SessionKind.TEXT  # 首页矩阵不变:文件+文件 → 文件比较(富视图)
     assert s.l_src == SideSource.file(str(f1)) and s.r_src == SideSource.file(str(f2))
-    _wait_until(lambda: s.text_view.left.result is not None, qapp)
+    wait_until(lambda: s.text_view.left.result is not None, qapp)
     assert s.text_view.left.result.identical
 
 
 def test_home_drop_single_folder_prefills_folder_dialog(qapp, tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QDialog
-
     a = tmp_path / "a"
     b = tmp_path / "b"
     a.mkdir()
     b.mkdir()
     created = []
-
-    class _FakeCombo:
-        def __init__(self) -> None:
-            self.text = ""
-
-        def setEditText(self, t: str) -> None:
-            self.text = t
-
-    class _StubDlg:
-        DialogCode = QDialog.DialogCode
-
-        def __init__(self, parent=None) -> None:
-            self.combo_left = _FakeCombo()
-            self.combo_right = _FakeCombo()
-            created.append(self)
-
-        def exec(self):
-            return QDialog.DialogCode.Accepted
-
-        @property
-        def left_path(self) -> str:
-            return str(b)
-
-        @property
-        def right_path(self) -> str:
-            return str(b)
-
-    monkeypatch.setattr(mw, "FolderSetupDialog", _StubDlg)
+    stub_dialog(
+        monkeypatch, "FolderSetupDialog",
+        {"left_path": str(b), "right_path": str(b)},
+        created=created, combos=("combo_left", "combo_right"),
+    )
     w = mw.MainWindow()
     w.home.dropEvent(_drop_ev(_url_mime([str(a)])))
     assert created and created[0].combo_left.text == str(a)  # 预填被拖一侧(默认左)
@@ -299,62 +264,26 @@ def test_home_drop_setup_cancel_creates_no_session(qapp, tmp_path, monkeypatch):
 
     a = tmp_path / "a"
     a.mkdir()
-
-    class _StubDlg:
-        DialogCode = QDialog.DialogCode
-
-        def __init__(self, parent=None) -> None:
-            self.combo_left = self.combo_right = _Noop()
-
-        def exec(self):
-            return QDialog.DialogCode.Rejected
-
-    class _Noop:
-        def setEditText(self, t: str) -> None:
-            pass
-
-    monkeypatch.setattr(mw, "FolderSetupDialog", _StubDlg)
+    stub_dialog(
+        monkeypatch, "FolderSetupDialog",
+        code=QDialog.DialogCode.Rejected, combos=("combo_left", "combo_right"),
+    )
     w = mw.MainWindow()
     w.home.dropEvent(_drop_ev(_url_mime([str(a)])))
     assert w._sessions == []
 
 
 def test_home_drop_single_file_prefills_text_dialog(qapp, tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QDialog
-
     f = tmp_path / "f.txt"
     g = tmp_path / "g.txt"
     f.write_text("x")
     g.write_text("y")
     created = []
-
-    class _FakeCombo:
-        def __init__(self) -> None:
-            self.text = ""
-
-        def setEditText(self, t: str) -> None:
-            self.text = t
-
-    class _StubDlg:
-        DialogCode = QDialog.DialogCode
-
-        def __init__(self, parent=None) -> None:
-            self.combo_left = _FakeCombo()
-            self.combo_right = _FakeCombo()
-            created.append(self)
-
-        def exec(self):
-            return QDialog.DialogCode.Accepted
-
-        @property
-        def left_path(self) -> str:
-            return str(f)
-
-        @property
-        def right_path(self) -> str:
-            return str(g)
-
-    monkeypatch.setattr(mw, "FileCompareSetupDialog", _StubDlg)
+    stub_dialog(
+        monkeypatch, "FileCompareSetupDialog",
+        {"left_path": str(f), "right_path": str(g)},
+        created=created, combos=("combo_left", "combo_right"),
+    )
     w = mw.MainWindow()
     w.home.dropEvent(_drop_ev(_url_mime([str(f)])))
     assert created and created[0].combo_left.text == str(f)
@@ -365,14 +294,14 @@ def test_home_drop_single_file_prefills_text_dialog(qapp, tmp_path, monkeypatch)
 
 
 def test_folder_session_drop_side_judged_by_x(qapp, tmp_path):
-    l = tmp_path / "l"
-    r = tmp_path / "r"
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
     nl = tmp_path / "nl"
     nr = tmp_path / "nr"
-    for d in (l, r, nl, nr):
+    for d in (lp, rp, nl, nr):
         d.mkdir()
     s = FolderSession(view_colors("light"))
-    s.left_root, s.right_root = str(l), str(r)
+    s.left_root, s.right_root = str(lp), str(rp)
     enter = _enter_ev(_url_mime([str(nl)]))
     s.dragEnterEvent(enter)
     accepted = enter.isAccepted()  # 断言取普通值,避免 pytest saferepr 复现 Qt 事件对象
@@ -381,7 +310,7 @@ def test_folder_session_drop_side_judged_by_x(qapp, tmp_path):
     s.show()
     qapp.processEvents()
     s.dropEvent(_drop_ev(_url_mime([str(nl)]), x=100))
-    assert s.left_root == str(nl) and s.right_root == str(r)
+    assert s.left_root == str(nl) and s.right_root == str(rp)
     s.dropEvent(_drop_ev(_url_mime([str(nr)]), x=700))
     assert s.right_root == str(nr)
 
@@ -389,18 +318,18 @@ def test_folder_session_drop_side_judged_by_x(qapp, tmp_path):
 def test_folder_session_drop_confirms_then_rescans(qapp, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
 
-    l = tmp_path / "l"
-    r = tmp_path / "r"
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
     other = tmp_path / "other"
-    for d in (l, r, other):
+    for d in (lp, rp, other):
         d.mkdir()
-    (l / "a.txt").write_text("1", encoding="utf-8")
+    (lp / "a.txt").write_text("1", encoding="utf-8")
     (other / "z.txt").write_text("2", encoding="utf-8")
     w = mw.MainWindow()
     w.show()
-    w._create_folder_session(str(l), str(r))
+    w._create_folder_session(str(lp), str(rp))
     s = w._sessions[0]
-    _wait_until(lambda: s.folder_view.model().rowCount() == 1, qapp)
+    wait_until(lambda: s.folder_view.model().rowCount() == 1, qapp)
     monkeypatch.setattr(
         mw.QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes
     )
@@ -410,22 +339,22 @@ def test_folder_session_drop_confirms_then_rescans(qapp, tmp_path, monkeypatch):
     s.dropEvent(_drop_ev(_url_mime([str(other)]), x=700))  # 右半区
     assert s.right_root == str(other)
     assert s._pending_root is None  # 接受 → 重扫即启,待回滚已清除
-    _wait_until(lambda: s.folder_view.model().rowCount() == 2, qapp)  # a.txt 仅左 / z.txt 仅右
+    wait_until(lambda: s.folder_view.model().rowCount() == 2, qapp)  # a.txt 仅左 / z.txt 仅右
     assert s.folder_view.model().result.right_root == str(other)
 
 
 def test_folder_session_drop_declined_skips_rescan(qapp, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
 
-    l = tmp_path / "l"
-    r = tmp_path / "r"
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
     other = tmp_path / "other"
-    for d in (l, r, other):
+    for d in (lp, rp, other):
         d.mkdir()
     w = mw.MainWindow()
-    w._create_folder_session(str(l), str(r))
+    w._create_folder_session(str(lp), str(rp))
     s = w._sessions[0]
-    _wait_until(lambda: s.folder_view.model().rowCount() == 0, qapp)
+    wait_until(lambda: s.folder_view.model().rowCount() == 0, qapp)
     monkeypatch.setattr(
         mw.QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No
     )
@@ -433,7 +362,7 @@ def test_folder_session_drop_declined_skips_rescan(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(w, "_start_folder_scan", lambda v: scans.append(v))
     s.dropEvent(_drop_ev(_url_mime([str(other)]), x=700))
     assert scans == []  # 拒绝确认 → 不重扫
-    assert s.right_root == str(r)  # 拒绝 → 根目录回滚为拖放前(否则下次 F5 静默重扫新根)
+    assert s.right_root == str(rp)  # 拒绝 → 根目录回滚为拖放前(否则下次 F5 静默重扫新根)
     assert s._pending_root is None
     assert w.statusBar().currentMessage() == "已取消重设根目录"
 
@@ -441,22 +370,22 @@ def test_folder_session_drop_declined_skips_rescan(qapp, tmp_path, monkeypatch):
 def test_f5_after_decline_rescans_original_root(qapp, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
 
-    l = tmp_path / "l"
-    r = tmp_path / "r"
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
     other = tmp_path / "other"
-    for d in (l, r, other):
+    for d in (lp, rp, other):
         d.mkdir()
     w = mw.MainWindow()
-    w._create_folder_session(str(l), str(r))
+    w._create_folder_session(str(lp), str(rp))
     s = w._sessions[0]
-    _wait_until(lambda: s.folder_view.model().rowCount() == 0, qapp)
+    wait_until(lambda: s.folder_view.model().rowCount() == 0, qapp)
     asked = []
     monkeypatch.setattr(
         mw.QMessageBox, "question",
         lambda *a, **k: asked.append(1) or QMessageBox.StandardButton.No,
     )
     s.dropEvent(_drop_ev(_url_mime([str(other)]), x=700))
-    assert s.right_root == str(r)
+    assert s.right_root == str(rp)
     scans = []
     monkeypatch.setattr(w, "_start_folder_scan", lambda v: scans.append(v))
     w._reload_current("both")  # F5
@@ -493,7 +422,7 @@ def test_text_session_drop_replaces_side_and_recompares(qapp, tmp_path):
     w._create_text_session(SideSource.file(str(old)), SideSource.file(str(old)),
                            kind=SessionKind.TEXT)
     s = w._sessions[0]
-    _wait_until(lambda: s.text_view.left.result is not None and s.text_view.left.result.identical, qapp)
+    wait_until(lambda: s.text_view.left.result is not None and s.text_view.left.result.identical, qapp)
     notes = []
     w.statusBar().messageChanged.connect(notes.append)
     s.resize(800, 400)
@@ -502,7 +431,7 @@ def test_text_session_drop_replaces_side_and_recompares(qapp, tmp_path):
     s.dropEvent(_drop_ev(_url_mime([str(new)]), x=700))
     assert s.r_src == SideSource.file(str(new))
     assert s.l_src == SideSource.file(str(old))  # 另一侧不受影响
-    _wait_until(lambda: s.text_view.left.result is not None
+    wait_until(lambda: s.text_view.left.result is not None
                 and not s.text_view.left.result.identical, qapp)
     assert any(m.startswith("已载入拖放文件到右侧") for m in notes)
 
@@ -605,6 +534,6 @@ def test_text_compare_drop_flip_to_double_file_recompares_via_worker(qapp, tmp_p
     assert s.r_src == SideSource.file(str(f))
     assert s.text_view is not None  # 升级富视图
     assert s.editor_view is None
-    _wait_until(lambda: s.text_view.left.result is not None, qapp)
+    wait_until(lambda: s.text_view.left.result is not None, qapp)
     assert s.text_view.left.result.diff_lines == 1  # worker 已重比
 

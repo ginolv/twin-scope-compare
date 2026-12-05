@@ -6,18 +6,18 @@ from twinscope.gui.main_window import MainWindow
 
 
 def test_e2e_folder_then_text(qapp, tmp_path):
-    l = tmp_path / "l"
-    r = tmp_path / "r"
-    os.makedirs(l)
-    os.makedirs(r)
-    (l / "same.txt").write_text("s\n", encoding="utf-8")
-    (l / "d.txt").write_text("hello world\n", encoding="utf-8")
-    (r / "same.txt").write_text("s\n", encoding="utf-8")
-    (r / "d.txt").write_text("hello brave world\n", encoding="utf-8")
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
+    os.makedirs(lp)
+    os.makedirs(rp)
+    (lp / "same.txt").write_text("s\n", encoding="utf-8")
+    (lp / "d.txt").write_text("hello world\n", encoding="utf-8")
+    (rp / "same.txt").write_text("s\n", encoding="utf-8")
+    (rp / "d.txt").write_text("hello brave world\n", encoding="utf-8")
 
     w = MainWindow()
     w.show()
-    w._create_folder_session(str(l), str(r))
+    w._create_folder_session(str(lp), str(rp))
     deadline = time.time() + 10
     while time.time() < deadline:
         qapp.processEvents()

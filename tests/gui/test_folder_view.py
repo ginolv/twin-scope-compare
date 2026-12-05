@@ -2,25 +2,20 @@ from twinscope.core import types as T
 from twinscope.core.rules.ruleset import BUILT_IN
 from twinscope.core.scan.scanner import FolderScanner
 from twinscope.gui.folder_view import FolderView, format_size
+from tests.gui.helpers import write_tree
 
 
 def _mk(root, files: dict[str, str]):
-    import os
-
-    for rel, content in files.items():
-        p = os.path.join(str(root), *rel.split("/"))
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        with open(p, "w", encoding="utf-8", newline="") as f:
-            f.write(content)
+    write_tree(root, files)
 
 
 def _fixture(tmp_path):
-    l = tmp_path / "l"
-    r = tmp_path / "r"
-    _mk(l, {"same.txt": "1", "diff.txt": "x", "sub/inner.txt": "i"})
-    _mk(r, {"same.txt": "1", "diff.txt": "y"})  # inner.txt 仅左侧 → sub 目录聚合染色
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
+    _mk(lp, {"same.txt": "1", "diff.txt": "x", "sub/inner.txt": "i"})
+    _mk(rp, {"same.txt": "1", "diff.txt": "y"})  # inner.txt 仅左侧 → sub 目录聚合染色
     res = FolderScanner().compare(
-        str(l), str(r), T.CompareOptions(mode=T.CompareMode.CONTENT), BUILT_IN["default"]
+        str(lp), str(rp), T.CompareOptions(mode=T.CompareMode.CONTENT), BUILT_IN["default"]
     )
     view = FolderView()
     view.set_result(res)
@@ -49,17 +44,17 @@ def test_filter(qapp, tmp_path):
     _, view = _fixture(tmp_path)
     m = view.model()
     view.set_filter(same=True, different=False, left_only=True, right_only=True)
-    names = [m.data(m.index(r, 0)) for r in range(m.rowCount())]
+    names = [m.data(m.index(row, 0)) for row in range(m.rowCount())]
     assert names == ["same.txt", "sub"]  # diff.txt 被隐藏;sub 因子树可见保留
     view.set_filter(same=False, different=True, left_only=False, right_only=False)
-    names = [m.data(m.index(r, 0)) for r in range(m.rowCount())]
+    names = [m.data(m.index(row, 0)) for row in range(m.rowCount())]
     assert names == ["diff.txt"]  # inner.txt 仅左侧被隐藏,子树无可见 → sub 隐藏
 
 
 def test_double_click_emits(qapp, tmp_path):
     res, view = _fixture(tmp_path)
     got = []
-    view.open_text_compare.connect(lambda l, r: got.append((l, r)))
+    view.open_text_compare.connect(lambda lp, rp: got.append((lp, rp)))
     view._on_double(view.model().index_of_relpath("diff.txt"))
     assert len(got) == 1
     assert got[0][0].endswith("diff.txt") and str(res.left_root) in got[0][0]

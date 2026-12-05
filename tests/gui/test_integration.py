@@ -1,54 +1,38 @@
-import time
 
 from twinscope.gui import main_window as mw
 from twinscope.gui.session import SessionKind, SideSource
-
-
-def _wait_until(pred, qapp, timeout_s: float = 10.0) -> None:
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        qapp.processEvents()
-        if pred():
-            return
-        time.sleep(0.02)
-    raise AssertionError("等待超时")
+from tests.gui.helpers import wait_until, write_tree
 
 
 def _mk(root, files: dict[str, str]):
-    import os
-
-    for rel, content in files.items():
-        p = os.path.join(str(root), *rel.split("/"))
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        with open(p, "w", encoding="utf-8", newline="") as f:
-            f.write(content)
+    write_tree(root, files)
 
 
 def test_folder_session_flow(qapp, tmp_path):
-    l = tmp_path / "l"
-    r = tmp_path / "r"
-    _mk(l, {"a.txt": "1", "b.txt": "x"})
-    _mk(r, {"a.txt": "1", "b.txt": "y"})
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
+    _mk(lp, {"a.txt": "1", "b.txt": "x"})
+    _mk(rp, {"a.txt": "1", "b.txt": "y"})
     w = mw.MainWindow()
     w.show()
-    w._create_folder_session(str(l), str(r))
-    _wait_until(lambda: w._sessions[0].folder_view.model().rowCount() == 2, qapp)
+    w._create_folder_session(str(lp), str(rp))
+    wait_until(lambda: w._sessions[0].folder_view.model().rowCount() == 2, qapp)
     assert w.stack.currentWidget() is w.tabs
 
 
 def test_drill_down_opens_new_tab_and_keeps_folder_tab(qapp, tmp_path):
-    l = tmp_path / "l"
-    r = tmp_path / "r"
-    _mk(l, {"d.txt": "hello world\n"})
-    _mk(r, {"d.txt": "hello brave world\n"})
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
+    _mk(lp, {"d.txt": "hello world\n"})
+    _mk(rp, {"d.txt": "hello brave world\n"})
     w = mw.MainWindow()
     w.show()
-    w._create_folder_session(str(l), str(r))
-    _wait_until(lambda: w._sessions[0].folder_view.model().rowCount() == 1, qapp)
+    w._create_folder_session(str(lp), str(rp))
+    wait_until(lambda: w._sessions[0].folder_view.model().rowCount() == 1, qapp)
     idx = w._sessions[0].folder_view.model().index_of_relpath("d.txt")
     assert idx.isValid()
     w._sessions[0].folder_view._on_double(idx)
-    _wait_until(lambda: len(w._sessions) == 2 and w._sessions[1].text_view.left.result is not None, qapp)
+    wait_until(lambda: len(w._sessions) == 2 and w._sessions[1].text_view.left.result is not None, qapp)
     # 核心:文件夹会话保留,新文本 tab 成为当前
     assert w._sessions[0].kind is mw.SessionKind.FOLDER and w._sessions[0] in w._sessions
     assert w._current_session() is w._sessions[1]
@@ -59,13 +43,13 @@ def test_drill_down_opens_new_tab_and_keeps_folder_tab(qapp, tmp_path):
 
 
 def test_text_session_via_dialog_sources(qapp, tmp_path):
-    l = tmp_path / "a.txt"
-    r = tmp_path / "b.txt"
-    l.write_text("one\ntwo\n", encoding="utf-8")
-    r.write_text("one\n2\n", encoding="utf-8")
+    lp = tmp_path / "a.txt"
+    rp = tmp_path / "b.txt"
+    lp.write_text("one\ntwo\n", encoding="utf-8")
+    rp.write_text("one\n2\n", encoding="utf-8")
     w = mw.MainWindow()
-    w._create_text_session(SideSource.file(str(l)), SideSource.file(str(r)), kind=SessionKind.TEXT)
-    _wait_until(lambda: w._sessions and w._sessions[0].text_view.left.result is not None, qapp)
+    w._create_text_session(SideSource.file(str(lp)), SideSource.file(str(rp)), kind=SessionKind.TEXT)
+    wait_until(lambda: w._sessions and w._sessions[0].text_view.left.result is not None, qapp)
     assert w._sessions[0].text_view.left.result.diff_lines == 2
 
 
@@ -119,17 +103,17 @@ def test_binary_rejected(qapp, tmp_path, monkeypatch):
     txt.write_text("t", encoding="utf-8")
     w = mw.MainWindow()
     w._create_text_session(SideSource.file(str(binf)), SideSource.file(str(txt)), kind=SessionKind.TEXT)
-    _wait_until(lambda: "title" in shown, qapp)
+    wait_until(lambda: "title" in shown, qapp)
 
 
 def test_close_event_cleans_sessions(qapp, tmp_path):
-    l = tmp_path / "l"
-    r = tmp_path / "r"
-    _mk(l, {"a.txt": "1"})
-    _mk(r, {"a.txt": "1"})
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
+    _mk(lp, {"a.txt": "1"})
+    _mk(rp, {"a.txt": "1"})
     w = mw.MainWindow()
     w.show()
-    w._create_folder_session(str(l), str(r))
+    w._create_folder_session(str(lp), str(rp))
     w.close()
     qapp.processEvents()
     assert w._worker is None

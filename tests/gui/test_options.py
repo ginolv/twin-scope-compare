@@ -1,5 +1,4 @@
 """Task 10:选项对话框(四类/即时预览/持久化/回滚)与工具栏样式切换(FR-14-07 一期子集)。"""
-import time
 
 from PySide6.QtCore import QSettings, Qt
 
@@ -7,6 +6,7 @@ from twinscope.gui import main_window as mw
 from twinscope.gui.home import HomeWidget
 from twinscope.gui.options_dialog import OPTION_DEFAULTS, OptionsDialog
 from twinscope.gui.session import SessionKind, SideSource
+from tests.gui.helpers import wait_until
 
 DEFAULTS = {
     "startup/restore_last": False,
@@ -30,16 +30,6 @@ def _fresh_settings(tmp_path, monkeypatch):
         mw, "_settings",
         lambda: QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat),
     )
-
-
-def _wait_until(pred, qapp, timeout_s: float = 10.0) -> None:
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        qapp.processEvents()
-        if pred():
-            return
-        time.sleep(0.02)
-    raise AssertionError("等待超时")
 
 
 def test_option_defaults_match_settings_keys():
@@ -122,7 +112,7 @@ def test_new_text_session_uses_option_defaults(qapp, tmp_path, monkeypatch):
     g = tmp_path / "b.txt"
     g.write_text("hello\n", encoding="utf-8")
     w._create_text_session(SideSource.file(str(f)), SideSource.file(str(g)), kind=SessionKind.TEXT)
-    _wait_until(lambda: w._sessions[0].text_view.left.result is not None, qapp)
+    wait_until(lambda: w._sessions[0].text_view.left.result is not None, qapp)
     assert w._sessions[0].text_view.left.result.identical  # ignore_case=True 生效
 
 
@@ -135,18 +125,18 @@ def test_new_folder_session_uses_option_defaults(qapp, tmp_path, monkeypatch):
     captured = {}
     real_compare = mw.FolderScanner.compare
 
-    def spy(self, l, r, opt, rules, token, progress):
+    def spy(self, lp, rp, opt, rules, token, progress):
         captured["opt"] = opt
-        return real_compare(self, l, r, opt, rules, token, progress)
+        return real_compare(self, lp, rp, opt, rules, token, progress)
 
     monkeypatch.setattr(mw.FolderScanner, "compare", spy)
-    l = tmp_path / "l"
-    r = tmp_path / "r"
-    l.mkdir()
-    r.mkdir()
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
+    lp.mkdir()
+    rp.mkdir()
     w = mw.MainWindow()
-    w._create_folder_session(str(l), str(r))
-    _wait_until(lambda: "opt" in captured, qapp)
+    w._create_folder_session(str(lp), str(rp))
+    wait_until(lambda: "opt" in captured, qapp)
     assert captured["opt"].mode is CompareMode.CONTENT
     assert captured["opt"].tolerance_sec == 5.0
 
@@ -165,32 +155,32 @@ def test_folder_rescan_keeps_creation_options(qapp, tmp_path, monkeypatch):
     captured = []
     real_compare = mw.FolderScanner.compare
 
-    def spy(self, l, r, opt, rules, token, progress):
+    def spy(self, lp, rp, opt, rules, token, progress):
         captured.append(opt)
-        return real_compare(self, l, r, opt, rules, token, progress)
+        return real_compare(self, lp, rp, opt, rules, token, progress)
 
     monkeypatch.setattr(mw.FolderScanner, "compare", spy)
-    l = tmp_path / "l"
-    r = tmp_path / "r"
-    l.mkdir()
-    r.mkdir()
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
+    lp.mkdir()
+    rp.mkdir()
     w = mw.MainWindow()
-    w._create_folder_session(str(l), str(r))
-    _wait_until(lambda: len(captured) >= 1, qapp)
+    w._create_folder_session(str(lp), str(rp))
+    wait_until(lambda: len(captured) >= 1, qapp)
     assert captured[0].mode is CompareMode.CONTENT  # 首扫取当时的默认值
 
     # 用户改选项默认值(content → binary)→ 既有会话 F5 重扫不得静默漂移
     mw._settings().setValue("folder/default_mode", "binary")
     mw._settings().setValue("folder/tolerance_sec", 9.0)
     w._sessions[0].reload("both")  # F5 路径:reload → rerunRequested → _start_folder_scan
-    _wait_until(lambda: len(captured) >= 2, qapp)
+    wait_until(lambda: len(captured) >= 2, qapp)
     assert captured[1].mode is CompareMode.CONTENT  # 沿用创建时钉住的选项
     assert captured[1].tolerance_sec == 5.0
     assert captured[1] is w._sessions[0].opt  # 会话持有创建时的选项对象
 
     # 新会话按改后的默认值创建(预期语义:默认值只影响新会话)
-    w._create_folder_session(str(l), str(r))
-    _wait_until(lambda: len(captured) >= 3, qapp)
+    w._create_folder_session(str(lp), str(rp))
+    wait_until(lambda: len(captured) >= 3, qapp)
     assert captured[2].mode is CompareMode.BINARY
     assert captured[2].tolerance_sec == 9.0
 
@@ -202,7 +192,7 @@ def test_broadcast_font_updates_home_and_sessions(qapp, tmp_path):
     g = tmp_path / "b.txt"
     g.write_text("y\n", encoding="utf-8")
     w._create_text_session(SideSource.file(str(f)), SideSource.file(str(g)), kind=SessionKind.TEXT)
-    _wait_until(lambda: w._sessions[0].text_view.left.result is not None, qapp)
+    wait_until(lambda: w._sessions[0].text_view.left.result is not None, qapp)
     w._broadcast_font("Consolas", 16)
     assert w.home.btn_folder_card.font().pointSize() == 16
     assert w._sessions[0].text_view.left._font.pointSize() == 16  # 会话视图同步

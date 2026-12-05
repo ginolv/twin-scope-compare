@@ -24,6 +24,7 @@ from twinscope.gui.session import (
 )
 from twinscope.gui.text_view import DiffTextView, _layout_for, expand_tabs_visual
 from twinscope.gui.theme import view_colors
+from tests.gui.helpers import wait_until
 
 
 def _view(w: int = 360, h: int = 200) -> DiffTextView:
@@ -36,18 +37,6 @@ def _view(w: int = 360, h: int = 200) -> DiffTextView:
 def _identity_result(lines: list[str]) -> TextDiffResult:
     mapping = [RowMapping(i, i, -1) for i in range(len(lines))]
     return TextDiffResult(list(lines), list(lines), [], mapping, True, len(lines), 0)
-
-
-def _wait_until(pred, qapp, timeout_s: float = 10.0) -> None:
-    import time
-
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        qapp.processEvents()
-        if pred():
-            return
-        time.sleep(0.02)
-    raise AssertionError("等待超时")
 
 
 def _color_bands(img, rgba: int, lh: int) -> tuple[set[int], int]:
@@ -282,7 +271,7 @@ def test_main_window_broadcasts_display_options(qapp, tmp_path):
     g.write_text("M0\nM1\nM2\nM3\nM4\n", encoding="utf-8")
     w._create_text_session(SideSource.file(str(f)), SideSource.file(str(g)),
                            kind=SessionKind.TEXT)
-    _wait_until(
+    wait_until(
         lambda: bool(w._sessions) and w._sessions[0].text_view.left.result is not None, qapp
     )
     opts = dict(OPTION_DEFAULTS)
@@ -311,7 +300,7 @@ def test_new_session_applies_persisted_display_options(qapp, tmp_path):
     g.write_text("y\n", encoding="utf-8")
     w._create_text_session(SideSource.file(str(f)), SideSource.file(str(g)),
                            kind=SessionKind.TEXT)
-    _wait_until(lambda: w._sessions[1].text_view.left.result is not None, qapp)
+    wait_until(lambda: w._sessions[1].text_view.left.result is not None, qapp)
     assert w._sessions[1].text_view.left._display.wrap is True
 
 

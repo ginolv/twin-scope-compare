@@ -1,5 +1,4 @@
 """Task 2:语法高亮接入:配色表/编辑器 Highlighter/富视图懒 span/选项开关。"""
-import time
 
 from PySide6.QtGui import QColor, QTextDocument
 
@@ -10,6 +9,7 @@ from twinscope.gui.highlight_palette import highlight_palette
 from twinscope.gui.session import SessionKind, SideSource, TextCompareSession
 from twinscope.gui.text_view import DiffTextView
 from twinscope.gui.theme import view_colors
+from tests.gui.helpers import wait_until
 
 
 def _tiny_result() -> TextDiffResult:
@@ -17,16 +17,6 @@ def _tiny_result() -> TextDiffResult:
     right = ["def g():\n", "    return 2\n", "# tail\n"]
     mapping = [RowMapping(0, 0, 0), RowMapping(1, 1, 0), RowMapping(2, 2, -1)]
     return TextDiffResult(left, right, [Hunk(0, 2, 0, 2)], mapping)
-
-
-def _wait_until(pred, qapp, timeout_s: float = 10.0) -> None:
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        qapp.processEvents()
-        if pred():
-            return
-        time.sleep(0.02)
-    raise AssertionError("等待超时")
 
 
 # ---- 配色表 ----
@@ -166,7 +156,7 @@ def test_main_window_broadcasts_syntax_toggle(qapp, tmp_path):
     w = mw.MainWindow()
     w._create_text_session(SideSource.file(str(f)), SideSource.file(str(g)), kind=SessionKind.TEXT)
     s = w._sessions[0]
-    _wait_until(lambda: s.text_view.left.result is not None, qapp)
+    wait_until(lambda: s.text_view.left.result is not None, qapp)
     opts = dict(OPTION_DEFAULTS)
     opts["appearance/syntax"] = False
     w._apply_options(opts)

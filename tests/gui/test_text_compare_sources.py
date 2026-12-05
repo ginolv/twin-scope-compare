@@ -1,12 +1,12 @@
 """10A 文本比较三源 setup(文件/粘贴板/空白)与入口收敛(行为矩阵 5/8 + recents 规则)。"""
 import os
-import time
 
 from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox
 
 from twinscope.gui import main_window as mw
 from twinscope.gui.session import SessionKind, SideSource
 from twinscope.gui.setup_dialogs import TextCompareSetupDialog
+from tests.gui.helpers import stub_dialog, two_files
 
 
 def _ok(dlg):
@@ -23,16 +23,6 @@ def _patch_exec(monkeypatch, configure=None, accepted: bool = True) -> None:
         return code
 
     monkeypatch.setattr(TextCompareSetupDialog, "exec", fake_exec)
-
-
-def _wait_until(pred, qapp, timeout_s: float = 5.0) -> None:
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        qapp.processEvents()
-        if pred():
-            return
-        time.sleep(0.02)
-    raise AssertionError("等待超时")
 
 
 # ---- 三源下拉与联动控件 ----
@@ -76,12 +66,12 @@ def test_sources_mapping(qapp, tmp_path):
     dlg.combo_left.setEditText(str(f))
     dlg.set_side_mode("right", "clipboard")
     dlg.set_side_mode("left", "file")
-    l, r = dlg.sources()
-    assert l == SideSource.file(str(f))
-    assert r == SideSource.clipboard("")  # 占位:主线程创建会话时快照
+    lp, rp = dlg.sources()
+    assert lp == SideSource.file(str(f))
+    assert rp == SideSource.clipboard("")  # 占位:主线程创建会话时快照
     dlg.set_side_mode("left", "blank")
-    l, _ = dlg.sources()
-    assert l == SideSource.blank("")  # 占位:主线程创建会话时分配 scratch
+    lp, _ = dlg.sources()
+    assert lp == SideSource.blank("")  # 占位:主线程创建会话时分配 scratch
 
 
 # ---- 矩阵 5:即时校验(空剪贴板红字禁用,迁移自 T6;文件侧路径不存在红字禁用,新增) ----
@@ -155,18 +145,8 @@ def test_menu_file_compare_entry_creates_text_session(qapp, tmp_path, monkeypatc
     g = tmp_path / "b.txt"
     f.write_text("x\n", encoding="utf-8")
     g.write_text("y\n", encoding="utf-8")
-
-    class _StubDlg:
-        DialogCode = QDialog.DialogCode
-
-        def __init__(self, parent=None) -> None:
-            self.left_path = str(f)
-            self.right_path = str(g)
-
-        def exec(self):
-            return QDialog.DialogCode.Accepted
-
-    monkeypatch.setattr(mw, "FileCompareSetupDialog", _StubDlg)
+    stub_dialog(monkeypatch, "FileCompareSetupDialog",
+                {"left_path": str(f), "right_path": str(g)})
     w = mw.MainWindow()
     file_menu = w.menuBar().actions()[0].menu()
     new_menu = next(a for a in file_menu.actions() if a.menu() is not None).menu()
@@ -264,30 +244,22 @@ def test_compare_card_blank_blank_editor_and_scratch_cleaned_on_close(qapp, monk
 
 # ---- recents 规则(10A):仅双文件来源进最近列表 ----
 
-def _two_files(tmp_path):
-    f1 = tmp_path / "1.txt"
-    f2 = tmp_path / "2.txt"
-    f1.write_text("a\n", encoding="utf-8")
-    f2.write_text("b\n", encoding="utf-8")
-    return str(f1), str(f2)
-
-
 def test_recents_pushed_for_text_double_file(qapp, tmp_path):
-    f1, f2 = _two_files(tmp_path)
+    f1, f2 = two_files(tmp_path, "a\n", "b\n")
     w = mw.MainWindow()
     w._create_text_session(SideSource.file(f1), SideSource.file(f2), kind=SessionKind.TEXT)
     assert mw.load_recents("text") == [f2, f1]  # 双文件来源 → 进
 
 
 def test_recents_pushed_for_text_compare_double_file(qapp, tmp_path):
-    f1, f2 = _two_files(tmp_path)
+    f1, f2 = two_files(tmp_path, "a\n", "b\n")
     w = mw.MainWindow()
     w._create_text_session(SideSource.file(f1), SideSource.file(f2))
     assert mw.load_recents("text") == [f2, f1]  # TEXT_COMPARE 双文件 → 进
 
 
 def test_recents_not_pushed_with_clipboard_or_blank_side(qapp, tmp_path):
-    f1, _f2 = _two_files(tmp_path)
+    f1, _f2 = two_files(tmp_path, "a\n", "b\n")
     w = mw.MainWindow()
     w._create_text_session(SideSource.file(f1), SideSource.clipboard("clip"))
     assert mw.load_recents("text") == []  # 含剪贴板侧 → 不进
@@ -299,7 +271,7 @@ def test_recents_not_pushed_with_clipboard_or_blank_side(qapp, tmp_path):
 
 def test_recents_after_drop_flip_to_double_file(qapp, tmp_path):
     """文本比较(编辑器)拖放升级为双文件来源 → 重比时进最近列表。"""
-    f1, _ = _two_files(tmp_path)
+    f1, _ = two_files(tmp_path, "a\n", "b\n")
     f3 = tmp_path / "3.txt"
     f3.write_text("c\n", encoding="utf-8")
     w = mw.MainWindow()

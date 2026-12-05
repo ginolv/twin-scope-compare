@@ -1,53 +1,8 @@
 """Task 10B 启动参数路由冒烟:LaunchRequest 消费复用既有会话创建入口(规格 phase1c §2)。"""
-import time
-
-from PySide6.QtCore import QObject, Signal
-
 from twinscope.app.launch_args import LaunchError, LaunchRequest
 from twinscope.gui import main_window as mw
 from twinscope.gui.session import SessionKind, SideSource
-
-
-class _FakeWorker(QObject):
-    """替身 Worker(同 test_main_window.FakeWorker):只保留信号挂接面,不真扫盘。"""
-
-    progressed = Signal(int, int, str)
-    done = Signal(object)
-    failed = Signal(str)
-    was_cancelled = Signal()
-
-    def __init__(self, fn, parent=None) -> None:
-        super().__init__(parent)
-
-    def start(self) -> None:
-        pass
-
-    def cancel(self) -> None:
-        pass
-
-    def isRunning(self) -> bool:
-        return False
-
-    def wait(self, ms: int = 0) -> bool:
-        return True
-
-
-def _wait_until(pred, qapp, timeout_s: float = 10.0) -> None:
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        qapp.processEvents()
-        if pred():
-            return
-        time.sleep(0.02)
-    raise AssertionError("等待超时")
-
-
-def _two_files(tmp_path):
-    a = tmp_path / "a.txt"
-    b = tmp_path / "b.txt"
-    a.write_text("alpha\n", encoding="utf-8")
-    b.write_text("beta\n", encoding="utf-8")
-    return str(a), str(b)
+from tests.gui.helpers import FakeWorker, two_files, wait_until
 
 
 # ---- 有效 kind 路由 ----
@@ -60,7 +15,7 @@ def test_none_keeps_home(qapp):
 
 
 def test_one_file_creates_text_compare_blank_right(qapp, tmp_path):
-    a, _ = _two_files(tmp_path)
+    a, _ = two_files(tmp_path)
     w = mw.MainWindow()
     w.apply_launch_request(LaunchRequest("one_file", [a]))
     assert len(w._sessions) == 1
@@ -77,7 +32,7 @@ def test_one_file_creates_text_compare_blank_right(qapp, tmp_path):
 
 
 def test_two_files_creates_text_compare_now(qapp, tmp_path):
-    a, b = _two_files(tmp_path)
+    a, b = two_files(tmp_path)
     w = mw.MainWindow()
     w.apply_launch_request(LaunchRequest("two_files", [a, b]))
     assert len(w._sessions) == 1
@@ -85,19 +40,19 @@ def test_two_files_creates_text_compare_now(qapp, tmp_path):
     assert s.kind is SessionKind.TEXT  # 文件比较(双真实文件)
     assert s.l_src == SideSource.file(a) and s.r_src == SideSource.file(b)
     assert s.text_view is not None
-    _wait_until(lambda: s.text_view.left.result is not None, qapp)  # 立即比较
+    wait_until(lambda: s.text_view.left.result is not None, qapp)  # 立即比较
     assert s.text_view.left.result is not None
 
 
 def test_two_same_file_paths_creates_session(qapp, tmp_path):
-    a, _ = _two_files(tmp_path)
+    a, _ = two_files(tmp_path)
     w = mw.MainWindow()
     w.apply_launch_request(LaunchRequest("two_files", [a, a]))  # 同路径不去重
     assert len(w._sessions) == 1
     s = w._sessions[0]
     assert s.kind is SessionKind.TEXT
     assert s.l_src == SideSource.file(a) and s.r_src == SideSource.file(a)
-    _wait_until(lambda: s.text_view.left.result is not None, qapp)
+    wait_until(lambda: s.text_view.left.result is not None, qapp)
 
 
 def test_one_dir_opens_prefilled_folder_setup(qapp, tmp_path, monkeypatch):
@@ -173,7 +128,7 @@ def test_two_dirs_creates_folder_session(qapp, tmp_path, monkeypatch):
     d2 = tmp_path / "d2"
     d1.mkdir()
     d2.mkdir()
-    monkeypatch.setattr(mw, "Worker", _FakeWorker)  # 路由冒烟不真扫盘
+    monkeypatch.setattr(mw, "Worker", FakeWorker)  # 路由冒烟不真扫盘
     w = mw.MainWindow()
     w.apply_launch_request(LaunchRequest("two_dirs", [str(d1), str(d2)]))
     assert len(w._sessions) == 1
@@ -205,7 +160,7 @@ def test_launch_error_shows_message_no_session(qapp, monkeypatch):
 
 def test_three_files_creates_triple_session(qapp, tmp_path, monkeypatch):
     """10C:三方文件对比落地 → TRIPLE 会话(原「后续版本提供」暂缓路径移除)。"""
-    a, b = _two_files(tmp_path)
+    a, b = two_files(tmp_path)
     c = tmp_path / "c.txt"
     c.write_text("gamma\n", encoding="utf-8")
     shown = []
@@ -217,7 +172,7 @@ def test_three_files_creates_triple_session(qapp, tmp_path, monkeypatch):
     s = w._sessions[0]
     assert s.kind is SessionKind.TRIPLE
     assert s.paths == (a, b, str(c))  # 参数顺序 = 栏序(左基准/中/右)
-    _wait_until(lambda: s.triple_view.view_a.result is not None, qapp)  # 立即比较
+    wait_until(lambda: s.triple_view.view_a.result is not None, qapp)  # 立即比较
 
 
 def test_three_dirs_deferred_message_no_session(qapp, monkeypatch):
@@ -235,17 +190,17 @@ def test_mixed_message_no_session(qapp, monkeypatch):
 # ---- main() 装配缝:无参数保持启动恢复;有参数走路由且跳过恢复 ----
 
 def test_startup_no_args_keeps_restore(qapp, tmp_path, monkeypatch):
-    l = tmp_path / "l"
-    r = tmp_path / "r"
-    l.mkdir()
-    r.mkdir()
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
+    lp.mkdir()
+    rp.mkdir()
     real = mw.load_options
     monkeypatch.setattr(mw, "load_options", lambda: {**real(), "startup/restore_last": True})
-    monkeypatch.setattr(mw, "load_recents", lambda kind: [str(r), str(l)])  # rec[0]=右根
+    monkeypatch.setattr(mw, "load_recents", lambda kind: [str(rp), str(lp)])  # rec[0]=右根
     w = mw.MainWindow()
     mw._startup_sessions(w, [])
     assert len(w._sessions) == 1
-    assert w._sessions[0].left_root == str(l) and w._sessions[0].right_root == str(r)
+    assert w._sessions[0].left_root == str(lp) and w._sessions[0].right_root == str(rp)
 
 
 def test_startup_no_args_restore_disabled(qapp, tmp_path, monkeypatch):
@@ -259,7 +214,7 @@ def test_startup_no_args_restore_disabled(qapp, tmp_path, monkeypatch):
 def test_startup_with_args_routes_and_skips_restore(qapp, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
 
-    a, b = _two_files(tmp_path)
+    a, b = two_files(tmp_path)
     real = mw.load_options
     monkeypatch.setattr(mw, "load_options", lambda: {**real(), "startup/restore_last": True})
     monkeypatch.setattr(mw, "load_recents", lambda kind: ["x", "y"])  # 若恢复被误触会建文件夹会话

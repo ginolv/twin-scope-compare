@@ -1,4 +1,3 @@
-from twinscope.core import types as T
 from twinscope.core.diff.engine import compare
 from twinscope.core.rules.ruleset import BUILT_IN
 from twinscope.gui.gutter import CenterGutter

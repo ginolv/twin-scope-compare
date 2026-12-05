@@ -1,33 +1,10 @@
 import time
 
-from PySide6.QtCore import QObject, QSettings, Signal
+from PySide6.QtCore import QSettings, Signal
 
 from twinscope.gui import main_window as mw
 from twinscope.gui.session import SessionKind, SideSource
-
-
-class FakeWorker(QObject):
-    """替身 Worker:只保留信号挂接面,不发线程(用于守卫连线测试)。"""
-
-    progressed = Signal(int, int, str)
-    done = Signal(object)
-    failed = Signal(str)
-    was_cancelled = Signal()
-
-    def __init__(self, fn, parent=None) -> None:
-        super().__init__(parent)
-
-    def start(self) -> None:
-        pass
-
-    def cancel(self) -> None:
-        pass
-
-    def isRunning(self) -> bool:
-        return False
-
-    def wait(self, ms: int = 0) -> bool:
-        return True
+from tests.gui.helpers import FakeWorker
 
 
 def test_home_when_no_sessions(qapp):
@@ -38,13 +15,13 @@ def test_home_when_no_sessions(qapp):
 
 
 def test_folder_session_creates_tab(qapp, tmp_path):
-    l = tmp_path / "l"
-    r = tmp_path / "r"
-    (l).mkdir()
-    (r).mkdir()
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
+    (lp).mkdir()
+    (rp).mkdir()
     w = mw.MainWindow()
     w.show()
-    w._create_folder_session(str(l), str(r))
+    w._create_folder_session(str(lp), str(rp))
     assert len(w._sessions) == 1
     assert w.stack.currentWidget() is w.tabs
     assert w.tabs.tabText(w.tabs.indexOf(w._sessions[0])).startswith("文件夹比较")
@@ -89,13 +66,13 @@ def test_theme_persist(qapp, tmp_path, monkeypatch):
 
 
 def test_folder_failed_guard(qapp, tmp_path, monkeypatch):
-    l = tmp_path / "l"
-    r = tmp_path / "r"
-    l.mkdir()
-    r.mkdir()
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
+    lp.mkdir()
+    rp.mkdir()
     monkeypatch.setattr(mw, "Worker", FakeWorker)
     w = mw.MainWindow()
-    w._create_folder_session(str(l), str(r))
+    w._create_folder_session(str(lp), str(rp))
     s = w._sessions[0]
     wk = w._worker
     shown = []
@@ -117,13 +94,13 @@ def test_folder_failed_guard(qapp, tmp_path, monkeypatch):
 
 
 def test_folder_cancel_guard(qapp, tmp_path, monkeypatch):
-    l = tmp_path / "l"
-    r = tmp_path / "r"
-    l.mkdir()
-    r.mkdir()
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
+    lp.mkdir()
+    rp.mkdir()
     monkeypatch.setattr(mw, "Worker", FakeWorker)
     w = mw.MainWindow()
-    w._create_folder_session(str(l), str(r))
+    w._create_folder_session(str(lp), str(rp))
     wk = w._worker
 
     # 过期代数的取消 → 不刷状态栏
@@ -235,15 +212,15 @@ def test_removed_session_callbacks_ignored(qapp, tmp_path, monkeypatch):
     shown = []
     monkeypatch.setattr(mw.MainWindow, "_show_error", lambda self, t, m: shown.append(t))
     w = mw.MainWindow()
-    l = tmp_path / "l"
-    r = tmp_path / "r"
-    l.mkdir()
-    r.mkdir()
-    w._create_folder_session(str(l), str(r))
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
+    lp.mkdir()
+    rp.mkdir()
+    w._create_folder_session(str(lp), str(rp))
     fs = w._sessions[0]
     w.statusBar().showMessage("哨兵")
     folder_res = FolderScanner().compare(
-        str(l), str(r), CompareOptions(mode=CompareMode.CONTENT), BUILT_IN["default"]
+        str(lp), str(rp), CompareOptions(mode=CompareMode.CONTENT), BUILT_IN["default"]
     )
     w._sessions.remove(fs)  # 会话已移除,代数未变
     gen = w._generation

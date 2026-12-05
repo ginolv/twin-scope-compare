@@ -1,44 +1,16 @@
 """编辑模式状态机(Task 3):F4 切换/文件侧解锁/dirty 拦截/● 标题/文本缓存契约。"""
 import pytest
-from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QMessageBox
 
 from twinscope.gui import main_window as mw
 from twinscope.gui.session import SessionKind, SideSource, TextCompareSession
 from twinscope.gui.theme import view_colors
-
-
-class FakeWorker(QObject):
-    """替身 Worker:只保留信号挂接面,不发线程(同 test_main_window 模式)。"""
-
-    progressed = Signal(int, int, str)
-    done = Signal(object)
-    failed = Signal(str)
-    was_cancelled = Signal()
-
-    def __init__(self, *a, **k) -> None:
-        super().__init__()
-
-    def start(self) -> None:
-        pass
-
-    def cancel(self) -> None:
-        pass
-
-    def isRunning(self) -> bool:
-        return False
-
-    def wait(self, ms: int = 0) -> bool:
-        return True
+from tests.gui.helpers import make_mw, stub_question as _stub_question, two_files
 
 
 def _files(tmp_path, ext="txt"):
     # newline="\n":钉住 LF,断言不经平台换行翻译(worker 原文缓存/QPlainTextEdit 均一致)
-    a = tmp_path / f"a.{ext}"
-    a.write_text("alpha\nbeta\n", encoding="utf-8", newline="\n")
-    b = tmp_path / f"b.{ext}"
-    b.write_text("alpha\ngamma\n", encoding="utf-8", newline="\n")
-    return str(a), str(b)
+    return two_files(tmp_path, "alpha\nbeta\n", "alpha\ngamma\n", ext=ext)
 
 
 def _rich_session(tmp_path, **kw):
@@ -48,23 +20,6 @@ def _rich_session(tmp_path, **kw):
     return TextCompareSession(
         view_colors("light"), SideSource.file(a), SideSource.file(b), **kw
     )
-
-
-def _stub_question(monkeypatch, answer):
-    """QMessageBox.question 替身:返回预设按钮并记录调用。"""
-    calls: list = []
-    monkeypatch.setattr(
-        QMessageBox, "question",
-        staticmethod(lambda *a, **k: (calls.append(a), answer)[1]),
-    )
-    return calls
-
-
-def _window(qapp, monkeypatch):
-    monkeypatch.setattr(mw, "Worker", FakeWorker)
-    w = mw.MainWindow()
-    yield w
-    w.close()
 
 
 # ---- Step 1① :会话默认 browse ----
@@ -190,7 +145,7 @@ def test_original_text_reads_cached_copy(qapp, tmp_path):
 
 def test_window_toggle_enters_editing(qapp, tmp_path, monkeypatch):
     a, b = _files(tmp_path)
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
     s = w._sessions[0]
     w._toggle_edit_mode()  # F4 进入:直接切
@@ -202,7 +157,7 @@ def test_window_toggle_enters_editing(qapp, tmp_path, monkeypatch):
 
 def test_toggle_back_discard_confirms_and_reruns(qapp, tmp_path, monkeypatch):
     a, b = _files(tmp_path)
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
     s = w._sessions[0]
     w._toggle_edit_mode()
@@ -220,7 +175,7 @@ def test_toggle_back_discard_confirms_and_reruns(qapp, tmp_path, monkeypatch):
 
 def test_toggle_back_cancel_stays_editing(qapp, tmp_path, monkeypatch):
     a, b = _files(tmp_path)
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
     s = w._sessions[0]
     w._toggle_edit_mode()
@@ -237,7 +192,7 @@ def test_toggle_back_cancel_stays_editing(qapp, tmp_path, monkeypatch):
 
 def test_dirty_tab_title_marker(qapp, tmp_path, monkeypatch):
     a, b = _files(tmp_path)
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
     s = w._sessions[0]
     idx = w.tabs.indexOf(s)
@@ -249,7 +204,7 @@ def test_dirty_tab_title_marker(qapp, tmp_path, monkeypatch):
 
 def test_close_session_intercepts_dirty_cancel(qapp, tmp_path, monkeypatch):
     a, b = _files(tmp_path)
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
     s = w._sessions[0]
     w._toggle_edit_mode()
@@ -262,7 +217,7 @@ def test_close_session_intercepts_dirty_cancel(qapp, tmp_path, monkeypatch):
 
 def test_close_session_intercepts_dirty_discard(qapp, tmp_path, monkeypatch):
     a, b = _files(tmp_path)
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
     s = w._sessions[0]
     w._toggle_edit_mode()
@@ -274,7 +229,7 @@ def test_close_session_intercepts_dirty_discard(qapp, tmp_path, monkeypatch):
 
 def test_close_clean_session_no_confirm(qapp, tmp_path, monkeypatch):
     a, b = _files(tmp_path)
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
     s = w._sessions[0]
     calls = _stub_question(monkeypatch, QMessageBox.StandardButton.Cancel)  # 弹了即失败
@@ -285,7 +240,7 @@ def test_close_clean_session_no_confirm(qapp, tmp_path, monkeypatch):
 
 def test_confirm_discard_clean_short_circuits(qapp, tmp_path, monkeypatch):
     a, b = _files(tmp_path)
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
     calls = _stub_question(monkeypatch, QMessageBox.StandardButton.Cancel)
     assert w._confirm_discard(w._sessions[0]) is True  # 未 dirty 直接放行
@@ -307,7 +262,7 @@ def test_confirm_discard_clean_short_circuits(qapp, tmp_path, monkeypatch):
 )
 def test_act_edit_enabled_matrix(qapp, tmp_path, monkeypatch, setup, expect):
     a, b = _files(tmp_path)
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     if setup == "rich_text":
         w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
     elif setup == "rich_text_compare":
@@ -317,11 +272,11 @@ def test_act_edit_enabled_matrix(qapp, tmp_path, monkeypatch, setup, expect):
             SideSource.file(a), SideSource.clipboard("x"), kind=SessionKind.TEXT_COMPARE
         )
     elif setup == "folder":
-        l = tmp_path / "l"
-        r = tmp_path / "r"
-        l.mkdir()
-        r.mkdir()
-        w._create_folder_session(str(l), str(r))
+        lp = tmp_path / "l"
+        rp = tmp_path / "r"
+        lp.mkdir()
+        rp.mkdir()
+        w._create_folder_session(str(lp), str(rp))
     elif setup == "triple":
         c = tmp_path / "c.txt"
         c.write_text("cc\n", encoding="utf-8")
@@ -334,19 +289,19 @@ def test_act_edit_enabled_matrix(qapp, tmp_path, monkeypatch, setup, expect):
 
 
 def test_act_edit_disabled_on_home(qapp, monkeypatch):
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     assert w.stack.currentWidget() is w.home
     assert not w.act_edit.isEnabled()
 
 
 def test_toggle_guard_on_non_text_and_editor_route(qapp, tmp_path, monkeypatch):
     a, _b = _files(tmp_path)
-    w = next(_window(qapp, monkeypatch))
-    l = tmp_path / "l"
-    r = tmp_path / "r"
-    l.mkdir()
-    r.mkdir()
-    w._create_folder_session(str(l), str(r))
+    w = make_mw(qapp, monkeypatch)
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
+    lp.mkdir()
+    rp.mkdir()
+    w._create_folder_session(str(lp), str(rp))
     assert w._current_session() is not None
     w._toggle_edit_mode()  # 文件夹会话:F4 no-op
     editor_route = TextCompareSession(
@@ -385,7 +340,7 @@ def test_text_done_fills_cache_and_encodings(qapp, tmp_path, monkeypatch):
     from twinscope.core.diff.engine import compare
     from twinscope.core.rules.ruleset import BUILT_IN
 
-    w = next(_window(qapp, monkeypatch))
+    w = make_mw(qapp, monkeypatch)
     s = _rich_session(tmp_path)
     w._add_session(s)
     res = compare("x\n", "y\n", BUILT_IN["default"])

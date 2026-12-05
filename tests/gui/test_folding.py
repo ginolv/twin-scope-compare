@@ -7,7 +7,6 @@
   `(0, 5) in items` 要求构造即可见折叠条,与其 Step-3 草稿代码矛盾,测试为准):
   可见项 = 折叠条 1 + 段间屏行 5 + 折叠条 1 = 7(草稿 1+2+5 的三组计数均不符)。
 """
-import time
 
 from twinscope.core.diff.engine import compare
 from twinscope.core.rules.ruleset import BUILT_IN
@@ -18,6 +17,7 @@ from twinscope.gui.options_dialog import OPTION_DEFAULTS, OptionsDialog
 from twinscope.gui.session import SessionKind, SideSource, TextCompareSession
 from twinscope.gui.text_view import DiffTextView, TextCompareView
 from twinscope.gui.theme import view_colors
+from tests.gui.helpers import wait_until
 
 OPTIONS = dict(OPTION_DEFAULTS)
 
@@ -28,20 +28,20 @@ def _mapping(same_run_lens, hunk_every_gap=True):
     """屏行映射:same_run_lens 为连续全同屏行长度序列,间隔处放一对 hunk 行。"""
     rows = []
     segs = []
-    l = r = 0
+    lp = rp = 0
     h = -1
     for i, n in enumerate(same_run_lens):
         start = len(rows)
         for _ in range(n):
-            rows.append(RowMapping(l, r, -1))
-            l += 1
-            r += 1
+            rows.append(RowMapping(lp, rp, -1))
+            lp += 1
+            rp += 1
         if hunk_every_gap and i < len(same_run_lens) - 1:
             h += 1
-            rows.append(RowMapping(l, None, h))
-            l += 1
-            rows.append(RowMapping(None, r, h))
-            r += 1
+            rows.append(RowMapping(lp, None, h))
+            lp += 1
+            rows.append(RowMapping(None, rp, h))
+            rp += 1
             segs.append((start, len(rows)))
     return rows, segs
 
@@ -76,16 +76,6 @@ def _session(tmp_path):
     return TextCompareSession(
         view_colors("light"), SideSource.file(str(f)), SideSource.file(str(g))
     )
-
-
-def _wait_until(pred, qapp, timeout_s: float = 10.0) -> None:
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        qapp.processEvents()
-        if pred():
-            return
-        time.sleep(0.02)
-    raise AssertionError("等待超时")
 
 
 # ---- 纯逻辑矩阵 ----
@@ -333,9 +323,9 @@ def _mw_files(tmp_path):
 
 def test_text_done_applies_fold_with_option_threshold(qapp, tmp_path):
     w = MainWindow()
-    l, r = _mw_files(tmp_path)
-    w._create_text_session(SideSource.file(l), SideSource.file(r), kind=SessionKind.TEXT)
-    _wait_until(
+    lp, rp = _mw_files(tmp_path)
+    w._create_text_session(SideSource.file(lp), SideSource.file(rp), kind=SessionKind.TEXT)
+    wait_until(
         lambda: bool(w._sessions) and w._sessions[0].text_view.left.result is not None,
         qapp,
     )
@@ -346,9 +336,9 @@ def test_text_done_applies_fold_with_option_threshold(qapp, tmp_path):
 
 def test_threshold_option_broadcast(qapp, tmp_path):
     w = MainWindow()
-    l, r = _mw_files(tmp_path)
-    w._create_text_session(SideSource.file(l), SideSource.file(r), kind=SessionKind.TEXT)
-    _wait_until(
+    lp, rp = _mw_files(tmp_path)
+    w._create_text_session(SideSource.file(lp), SideSource.file(rp), kind=SessionKind.TEXT)
+    wait_until(
         lambda: bool(w._sessions) and w._sessions[0].text_view.left.result is not None,
         qapp,
     )
@@ -365,9 +355,9 @@ def test_expand_collapse_actions(qapp, tmp_path):
     w = MainWindow()
     assert not w.act_expand_all.isEnabled()  # 首页:无会话
     assert not w.act_collapse_all.isEnabled()
-    l, r = _mw_files(tmp_path)
-    w._create_text_session(SideSource.file(l), SideSource.file(r), kind=SessionKind.TEXT)
-    _wait_until(
+    lp, rp = _mw_files(tmp_path)
+    w._create_text_session(SideSource.file(lp), SideSource.file(rp), kind=SessionKind.TEXT)
+    wait_until(
         lambda: bool(w._sessions) and w._sessions[0].text_view.left.result is not None,
         qapp,
     )
@@ -383,7 +373,7 @@ def test_expand_collapse_actions(qapp, tmp_path):
     assert not w.act_expand_all.isEnabled()
     s.set_view_mode("browse")
     w._rerun_session(s)
-    _wait_until(
+    wait_until(
         lambda: s.text_view is not None and s.text_view.left.result is not None, qapp
     )
     w._update_action_context()
