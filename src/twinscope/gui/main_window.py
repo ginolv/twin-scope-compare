@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..app.image_loader import load_image_array
+from ..app.launch_args import LaunchError, LaunchRequest, parse_launch_args
 from ..app.loader import load_text_side
 from ..app.orchestrator import Worker
 from ..app.scratch import new_scratch_side
@@ -239,6 +240,32 @@ class MainWindow(QMainWindow):
                 )
         elif kind == "mixed":
             self.statusBar().showMessage("文件夹与文件不能互相比较")
+
+    # ---- 启动参数路由(Task 10B):消费 parse_launch_args 结果,复用既有创建入口 ----
+    def apply_launch_request(self, req: LaunchRequest | LaunchError) -> None:
+        """按 kind 建会话;错误/暂缓 kind → critical 后回首页(应用不退出)。"""
+        if isinstance(req, LaunchError) or req.message:  # 错误文案由解析层单源携带
+            QMessageBox.critical(None, "TwinScope", req.message)
+            return
+        kind, paths = req.kind, req.paths
+        if kind == "one_file":  # 文本比较:(file, blank)——file 侧只读预填,blank 侧可实时输入
+            self._create_text_session(
+                SideSource.file(paths[0]), SideSource.blank(""),
+                kind=SessionKind.TEXT_COMPARE,
+            )
+        elif kind == "two_files":  # 文件比较:双真实文件,立即比较
+            self._create_text_session(
+                SideSource.file(paths[0]), SideSource.file(paths[1]), kind=SessionKind.TEXT
+            )
+        elif kind == "one_dir":  # 文件夹 setup 预填该侧(默认左),用户补另一侧
+            dlg = FolderSetupDialog(self)
+            dlg.combo_left.setEditText(paths[0])
+            accepted = dlg.exec() == FolderSetupDialog.DialogCode.Accepted
+            if accepted and dlg.left_path and dlg.right_path:
+                self._create_folder_session(dlg.left_path, dlg.right_path)
+        elif kind == "two_dirs":  # 文件夹会话:立即比较
+            self._create_folder_session(paths[0], paths[1])
+        # none → 现状(首页)
 
     # ---- 菜单/工具栏/主题 ----
     def _build_menus(self) -> None:
@@ -734,16 +761,25 @@ class MainWindow(QMainWindow):
         super().closeEvent(ev)
 
 
+def _startup_sessions(w: MainWindow, argv: list[str]) -> None:
+    """启动会话装配(Task 10B):有位置参数 → 参数路由建会话;无参数 → 现状启动恢复。"""
+    if not argv:
+        if load_options()["startup/restore_last"]:  # FR-14-07:启动恢复最近一次文件夹比较
+            rec = load_recents("folder")
+            if len(rec) >= 2:
+                w._create_folder_session(rec[1], rec[0])  # rec[0]=右根(后压栈),rec[1]=左根
+        return
+    req = parse_launch_args(argv, os.path.isfile, os.path.isdir, os.path.exists)
+    w.apply_launch_request(req)
+
+
 def main() -> int:
     app = QApplication(sys.argv)
     app.setOrganizationName(ORG)
     app.setApplicationName(APP)
     apply_theme(app, str(QSettings(ORG, APP).value("theme", "system") or "system"))
     w = MainWindow()
-    if load_options()["startup/restore_last"]:  # FR-14-07:启动恢复最近一次文件夹比较
-        rec = load_recents("folder")
-        if len(rec) >= 2:
-            w._create_folder_session(rec[1], rec[0])  # rec[0]=右根(后压栈),rec[1]=左根
+    _startup_sessions(w, sys.argv[1:])
     w.show()
     return app.exec()
 
