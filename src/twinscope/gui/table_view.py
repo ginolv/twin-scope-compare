@@ -12,12 +12,15 @@ _ROOT = QModelIndex()  # 模块级单例:Qt 默认参数不能放函数调用(ru
 
 
 class TableModel(QAbstractTableModel):
-    """共享单模型:两栏同源渲染(仅右独有行取 b 侧内容,其余取 a 侧),染色按行种别。"""
+    """按栏取侧模型:left 栏渲染 a 侧旧值,right 栏渲染 b 侧新值(对方独有行自然为空),
+    染色两栏一致按行种别(高亮标出变更位置,不随栏切换)。"""
 
-    def __init__(self, result: TableDiffResult | None = None, colors: ViewColors | None = None) -> None:
+    def __init__(self, result: TableDiffResult | None = None, colors: ViewColors | None = None,
+                 side: str = "left") -> None:
         super().__init__()
         self._r = result
         self._c = colors
+        self._side = side
 
     def update(self, result: TableDiffResult, colors: ViewColors) -> None:
         self.beginResetModel()
@@ -36,10 +39,12 @@ class TableModel(QAbstractTableModel):
         if self._r is None or not index.isValid() or index.row() >= self._r.total_rows:
             return None
         row = self._r.rows[index.row()]
-        side = row.a if row.kind != "right_only" else row.b
         i = index.column()
         if role == Qt.ItemDataRole.DisplayRole:
-            return side[i] if side and i < len(side) else ""
+            # 左栏取 a(右独有行 a 为 None → 空单元格),右栏取 b(左独有行同理);
+            # 变更行右栏由此显示 b 侧新值。
+            cells = row.a if self._side == "left" else row.b
+            return cells[i] if cells and i < len(cells) else ""
         if role == Qt.ItemDataRole.BackgroundRole and self._c:
             if row.kind == "left_only":
                 return QColor(self._c.hunk_left)
@@ -61,11 +66,14 @@ class TableCompareView(QWidget):
     def __init__(self, colors: ViewColors, parent=None) -> None:
         super().__init__(parent)
         self._colors = colors
-        self.model = TableModel(colors=colors)
+        # 双模型:左表取 a 侧、右表取 b 侧(行数恒同,共享滚动仍逐行对齐)
+        self.model_left = TableModel(colors=colors, side="left")
+        self.model_right = TableModel(colors=colors, side="right")
         self.left = QTableView()
         self.right = QTableView()
+        self.left.setModel(self.model_left)
+        self.right.setModel(self.model_right)
         for t in (self.left, self.right):
-            t.setModel(self.model)
             t.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
         # 垂直同步滚动(QTableView 行高一致,同值滚动即同行对齐;setValue 等值不回弹,无死循环)
         self.left.verticalScrollBar().valueChanged.connect(self.right.verticalScrollBar().setValue)
@@ -80,7 +88,8 @@ class TableCompareView(QWidget):
         lay.addWidget(self.stats_label)
 
     def set_result(self, r: TableDiffResult) -> None:
-        self.model.update(r, self._colors)
+        self.model_left.update(r, self._colors)
+        self.model_right.update(r, self._colors)
         self.stats_label.setText(
             f"相同 {r.same} · 新增 {r.added} · 删除 {r.removed} · 变更 {r.changed} 行 / {r.cells} 单元格"
         )
@@ -92,8 +101,9 @@ class TableCompareView(QWidget):
 
     def set_colors(self, c: ViewColors) -> None:
         self._colors = c
-        if self.model._r is not None:
-            self.model.update(self.model._r, c)
+        for m in (self.model_left, self.model_right):
+            if m._r is not None:
+                m.update(m._r, c)
 
     def set_font(self, family: str, size: int) -> None:
         for t in (self.left, self.right):

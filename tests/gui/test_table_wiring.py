@@ -85,7 +85,7 @@ def test_card_click_creates_table_session_and_completes(qapp, tmp_path, monkeypa
     assert s.title.startswith("表格比较")
     assert s.params["l"] == l and s.params["r"] == r
     assert s.params["delimiter"] == "," and s.params["mode"] == "row"
-    _wait_until(lambda: s.table_view.model.rowCount() == 2, qapp)
+    _wait_until(lambda: s.table_view.model_left.rowCount() == 2, qapp)
     assert s.table_view.stats_text == "相同 1 · 新增 0 · 删除 0 · 变更 1 行 / 1 单元格"
 
 
@@ -99,7 +99,7 @@ def test_menu_entry_creates_table_session(qapp, tmp_path, monkeypatch):
     act.trigger()
     assert len(w._sessions) == 1
     assert w._sessions[0].kind is SessionKind.TABLE
-    _wait_until(lambda: w._sessions[0].table_view.model.rowCount() == 2, qapp)
+    _wait_until(lambda: w._sessions[0].table_view.model_left.rowCount() == 2, qapp)
 
 
 def test_key_mode_params_reach_session(qapp, tmp_path, monkeypatch):
@@ -109,7 +109,7 @@ def test_key_mode_params_reach_session(qapp, tmp_path, monkeypatch):
     w._on_card("table")
     s = w._sessions[0]
     assert s.params["delimiter"] == ";" and s.params["mode"] == "key"
-    _wait_until(lambda: s.table_view.model.rowCount() > 0, qapp)
+    _wait_until(lambda: s.table_view.model_left.rowCount() > 0, qapp)
 
 
 def test_card_cancel_creates_no_session(qapp, tmp_path, monkeypatch):
@@ -135,7 +135,7 @@ def test_worker_failure_surfaces_error(qapp, tmp_path, monkeypatch):
     w = mw.MainWindow()
     w._on_card("table")
     s = w._sessions[0]
-    _wait_until(lambda: s.table_view.model.rowCount() == 2, qapp)
+    _wait_until(lambda: s.table_view.model_left.rowCount() == 2, qapp)
     shown = []
     monkeypatch.setattr(mw.QMessageBox, "critical", staticmethod(lambda *a: shown.append(a)))
     (tmp_path / "r.csv").unlink()  # 重载时文件已消失 → worker 失败
@@ -152,7 +152,7 @@ def test_f5_reload_rereads_both_sides(qapp, tmp_path, monkeypatch):
     w = mw.MainWindow()
     w._on_card("table")
     s = w._sessions[0]
-    _wait_until(lambda: s.table_view.model.rowCount() == 2, qapp)
+    _wait_until(lambda: s.table_view.model_left.rowCount() == 2, qapp)
     assert "变更 1" in s.table_view.stats_text
     (tmp_path / "r.csv").write_text("id,v\n1,a\n", encoding="utf-8")  # 右侧改为与左侧相同
     w._reload_current("both")
@@ -183,7 +183,7 @@ def test_table_reload_emits_rerun(qapp, monkeypatch):
 
 def test_actions_matrix_for_table_session(qapp, tmp_path, monkeypatch):
     w, s = _make_session(qapp, tmp_path, monkeypatch)
-    _wait_until(lambda: s.table_view.model.rowCount() == 2, qapp)
+    _wait_until(lambda: s.table_view.model_left.rowCount() == 2, qapp)
     assert w.tabs.currentWidget() is s
     assert w.act_compare.isEnabled()  # 可重比
     assert w.act_reload.isEnabled()  # F5 重载
@@ -204,7 +204,7 @@ def test_table_sessions_do_not_push_recents(qapp, tmp_path, monkeypatch):
     w = mw.MainWindow()
     w._on_card("table")
     s = w._sessions[0]
-    _wait_until(lambda: s.table_view.model.rowCount() == 2, qapp)
+    _wait_until(lambda: s.table_view.model_left.rowCount() == 2, qapp)
     assert mw.load_recents("table") == []  # 申报:表格会话无 recents 键
 
 

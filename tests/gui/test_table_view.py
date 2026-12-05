@@ -44,13 +44,14 @@ def test_model_counts_and_display(qapp):
     v = _view()
     res = _fixture_result()
     v.set_result(res)
-    m = v.model
-    assert m.rowCount() == res.total_rows == 4
-    assert m.columnCount() == 2
-    assert m.data(m.index(1, 0), Qt.ItemDataRole.DisplayRole) == "1"
-    assert m.data(m.index(2, 0), Qt.ItemDataRole.DisplayRole) == "2"  # left_only 取 a 侧
-    assert m.data(m.index(3, 0), Qt.ItemDataRole.DisplayRole) == "3"  # right_only 取 b 侧
-    assert m.data(m.index(2, 1), Qt.ItemDataRole.DisplayRole) == ""  # 短行越界列空串兜底
+    ml, mr = v.model_left, v.model_right
+    assert ml.rowCount() == mr.rowCount() == res.total_rows == 4  # 双模型行数恒同(共享滚动前提)
+    assert ml.columnCount() == mr.columnCount() == 2
+    assert ml.data(ml.index(1, 0), Qt.ItemDataRole.DisplayRole) == "1"  # 左栏变更行取 a 侧
+    assert ml.data(ml.index(2, 0), Qt.ItemDataRole.DisplayRole) == "2"  # left_only 取 a 侧
+    assert ml.data(ml.index(3, 0), Qt.ItemDataRole.DisplayRole) == ""  # right_only 左栏空(a 为 None)
+    assert ml.data(ml.index(2, 1), Qt.ItemDataRole.DisplayRole) == ""  # 短行越界列空串兜底
+    assert mr.data(mr.index(2, 0), Qt.ItemDataRole.DisplayRole) == ""  # left_only 右栏空(b 为 None)
 
 
 def test_model_empty_without_result(qapp):
@@ -59,18 +60,37 @@ def test_model_empty_without_result(qapp):
     assert m.columnCount() == 0
 
 
+def test_two_panes_show_side_values_for_changed_and_right_only(qapp):
+    """变更行左栏见旧值 x / 右栏见新值 X(两栏同染 hunk_both);right_only 左空右显 b。"""
+    v = _view()
+    v.set_result(_fixture_result())
+    ml, mr = v.model_left, v.model_right
+    disp = Qt.ItemDataRole.DisplayRole
+    bg = Qt.ItemDataRole.BackgroundRole
+    assert ml.data(ml.index(1, 1), disp) == "x"  # 左栏 = a 侧旧值
+    assert mr.data(mr.index(1, 1), disp) == "X"  # 右栏 = b 侧新值
+    assert ml.data(ml.index(1, 1), bg) == C.hunk_both
+    assert mr.data(mr.index(1, 1), bg) == C.hunk_both
+    assert ml.data(ml.index(3, 0), disp) == ""  # right_only 左栏空
+    assert mr.data(mr.index(3, 0), disp) == "3"  # 右栏显示 b 侧
+    assert mr.data(mr.index(3, 1), disp) == "z"
+
+
 # ---- 染色 ----
 
 def test_background_colors_by_kind(qapp):
     v = _view()
     v.set_result(_fixture_result())
-    m = v.model
+    m = v.model_left  # 染色按行种别,与栏无关;两栏应同色
     bg = Qt.ItemDataRole.BackgroundRole
     assert m.data(m.index(0, 0), bg) is None  # 相同行不染色
     assert m.data(m.index(1, 1), bg) == C.hunk_both  # 变更单元格
     assert m.data(m.index(1, 0), bg) == C.hunk_both  # 变更行其余列同色
     assert m.data(m.index(2, 0), bg) == C.hunk_left  # 仅左侧
     assert m.data(m.index(3, 0), bg) == C.hunk_right  # 仅右侧
+    mr = v.model_right
+    assert mr.data(mr.index(1, 0), bg) == C.hunk_both  # 右栏同染(高亮标位置)
+    assert mr.data(mr.index(3, 0), bg) == C.hunk_right
 
 
 def test_set_colors_recolors_existing_result(qapp):
@@ -82,7 +102,8 @@ def test_set_colors_recolors_existing_result(qapp):
         inline_left="#444444", inline_right="#555555", gutter_bg="#666666",
     )
     v.set_colors(c2)
-    assert v.model.data(v.model.index(1, 1), Qt.ItemDataRole.BackgroundRole) == "#333333"
+    assert v.model_left.data(v.model_left.index(1, 1), Qt.ItemDataRole.BackgroundRole) == "#333333"
+    assert v.model_right.data(v.model_right.index(1, 1), Qt.ItemDataRole.BackgroundRole) == "#333333"
 
 
 # ---- 统计栏 ----
@@ -97,7 +118,7 @@ def test_stats_and_rows_from_real_align(qapp):
     v = _view()
     res = _changed_pair_result()
     v.set_result(res)
-    assert v.model.rowCount() == res.total_rows
+    assert v.model_left.rowCount() == v.model_right.rowCount() == res.total_rows
     assert v.stats_text == "相同 1 · 新增 0 · 删除 0 · 变更 2 行 / 2 单元格"
 
 
