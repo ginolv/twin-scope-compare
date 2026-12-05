@@ -25,6 +25,7 @@ from ..core.image import AlignMode, diff_images
 from ..core.rules.ruleset import BUILT_IN, RuleSet
 from ..core.scan.scanner import FolderScanner
 from ..core.types import CompareMode, CompareOptions, DiffOptions
+from .app_icon import build_icon
 from .home import HomeWidget
 from .image_view import ImageSessionView
 from .options_dialog import OPTION_DEFAULTS, OptionsDialog
@@ -98,7 +99,7 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("TwinScope 双镜比对(Python 版)")
-        self.setWindowIcon(self.windowIcon())
+        self.setWindowIcon(build_icon())
         self.resize(1100, 720)
         self._theme = str(_settings().value("theme", "system") or "system")
         geo = _settings().value("geometry")
@@ -861,10 +862,11 @@ def _startup_sessions(w: MainWindow, argv: list[str]) -> None:
 
 
 def main() -> int:
-    app = QApplication(sys.argv)
+    app = QApplication.instance() or QApplication(sys.argv)
     app.setOrganizationName(ORG)
     app.setApplicationName(APP)
     apply_theme(app, str(QSettings(ORG, APP).value("theme", "system") or "system"))
+    app.setWindowIcon(build_icon())
     w = MainWindow()
     _startup_sessions(w, sys.argv[1:])
     w.show()
