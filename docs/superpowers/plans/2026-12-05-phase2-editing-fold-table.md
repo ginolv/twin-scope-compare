@@ -1013,7 +1013,136 @@ git commit -m "feat(gui): 折叠相同段(折叠条/可见项投影/导航自动
 
 ---
 
-### Task 6: 表格比较(core/table.py + 表格视图 + TABLE 会话)
+### Task 6: 显示控制(空白字符可视化 / 自动换行 / Tab 宽度)【用户追加需求】
+
+**决策(用户已确认):自动换行两种视图都支持**——富视图自绘层重写为**变高行虚拟化**(前缀和高缓存),双栏各自换行产生的同行错位被接受;编辑器视图走 QPlainTextEdit 原生。
+
+**Files:**
+- Modify: `src/twinscope/gui/text_view.py`(DiffTextView:变高行布局缓存/空白符号绘制/tab 展开/wrap 模式;TextCompareView 转发设置)
+- Modify: `src/twinscope/gui/blank_text_view.py`(QTextOption 空白 flags/WordWrapMode/tabStopDistance)
+- Modify: `src/twinscope/gui/session.py`(TextCompareSession.set_display_options 转发)
+- Modify: `src/twinscope/gui/main_window.py` + `options_dialog.py`(三选项键+广播+控件)
+- Test: `tests/gui/test_display_options.py`
+
+**Interfaces:**
+- Produces: 选项键 `appearance/show_whitespace`(默认 False)、`appearance/wrap`(默认 False)、`appearance/tab_width`(默认 4,2–8);`DiffTextView.set_display(show_ws: bool, wrap: bool, tab_w: int)`、`TextEditorView.set_display(show_ws, wrap, tab_w)`;`TextCompareSession.set_display_options(show_ws, wrap, tab_w)`;`DiffTextView` 内部 `LayoutCache`(heights: list[int] 逻辑行→视觉行数;prefix: 前缀和;`vis_to_logical(v)`、`logical_to_vis(row)` 二分)
+
+- [ ] **Step 1: 失败测试(tests/gui/test_display_options.py)**
+
+沿用现有 fixture 模式,断言矩阵:
+1. `set_display(True, False, 4)` 后富视图渲染含空白符号:构造含 `"a b\tc\n"` 的 result,`set_display(True,...)` 后 `paintEvent` 不异常(渲染冒烟)+ 新增纯函数 `expand_tabs_visual(text, tab_w, show_ws) -> str` 的直接单测:`"a\tb"`→`"a→b"`(show_ws)或 `"a  b"`(tab 展开无符号)——**把 tab/空白展开提为 DiffTextView 模块级纯函数** `expand_tabs_visual(text, tab_w, show_ws, eol_mark="")` 并单测:tab 展开对齐制表位(下一 tab stop)、空格→"·"、tab→"→"、eol_mark="¶" 追加
+2. wrap:视口宽 300px 的 DiffTextView 设 `set_display(False, True, 4)` + 长行 result → `verticalScrollBar().maximum()` > 逻辑行数×lh(变高生效);wrap 关闭时 maximum == 0 且水平条可用
+3. LayoutCache 单测:`_layout_for(texts, width, tab_w, fm) -> list[int]` 折行数矩阵(空行=1、恰宽=1、超宽=2、超长=多)
+4. 编辑器:`set_display(True, True, 8)` 后 `left_edit.wordWrapMode() == WordWrapMode.WordWrap`、`tabStopDistance == 8*fm.horizontalAdvance(" ")`、document defaultTextOption flags 含 ShowTabsAndSpaces;关回后复原 NoWrap
+5. 广播:`TextCompareSession.set_display_options` 后两路由视图生效(编辑器断言同 4;富路由断言 `_display.show_ws`)
+6. options 三键默认值入 OPTION_DEFAULTS 快照(test_options.py 同步)
+
+- [ ] **Step 2: 确认失败 → Step 3: 实现**
+
+**expand_tabs_visual(模块级纯函数,text_view.py):**
+
+```python
+def expand_tabs_visual(text: str, tab_w: int, show_ws: bool, eol_mark: str = "") -> str:
+    """渲染文本变换:tab 按制表位展开;show_ws 时空格→·、tab→→,行尾追加 eol_mark。"""
+    out: list[str] = []
+    col = 0
+    for ch in text:
+        if ch == "\t":
+            if show_ws:
+                out.append("→")
+                col += 1
+                pad = tab_w - (col - 1) % tab_w - 1
+                out.append("·" * pad) if pad > 0 else None
+                col += pad
+            else:
+                nxt = (col // tab_w + 1) * tab_w
+                out.append(" " * (nxt - col))
+                col = nxt
+        elif ch == " " and show_ws:
+            out.append("·")
+            col += 1
+        else:
+            out.append(ch)
+            col += 1
+    return "".join(out) + eol_mark
+```
+
+**DiffTextView 变高行(wrap=True 时):**
+
+- `LayoutCache`:`self._heights: list[int] | None = None; self._prefix: list[int] | None = None`(prefix[i]=前 i 逻辑行视觉行总数,len=total+1);invalidate 钩子:`set_result/set_display/set_font/resizeEvent(视口宽变化)`
+- 折行数计算(懒,按需):
+
+```python
+    def _height_of(self, row: int) -> int:
+        if not self._display.wrap:
+            return 1
+        if self._heights is None:
+            self._heights = [0] * self._result.total_rows
+        if self._heights[row] == 0:
+            text = self._display_text(row)                      # 已展开 tab/空白的渲染文本
+            w = max(1, self.viewport().width() - self.GUTTER_W)
+            fm = self._metrics
+            n, cur = 1, 0
+            for ch in text:
+                cw = fm.horizontalAdvance(ch)
+                if cur + cw > w and cur > 0:
+                    n += 1
+                    cur = cw
+                else:
+                    cur += cw
+            self._heights[row] = n
+        return self._heights[row]
+```
+
+(折行按字符累加——与渲染切分共用同一宽度语义;`_prefix` 在访问时惰性补齐区间。渲染循环改遍历**视觉行**:viewport 高度→`_logical_at_visual(v)`(prefix 二分)得逻辑行与片内偏移,行文本按累计宽度切片绘制;折叠 provider(FoldSeg=1 视觉行)与 wrap 叠加:可见项高度=折叠条 1 或 `height_of(row)`;`first_row/visible_rows` 语义升级为视觉行域——`scroll_to_row/next_diff_row` 等公共方法签名不变(逻辑行域),内部换算。水平滚动条 wrap 时 `setRange(0,0)`。)
+
+**显示空白/行尾标记**:show_ws 时 `expand_tabs_visual(text, tab_w, True, "¶")`;关闭时 `expand_tabs_visual(text, tab_w, False)`;行尾标记颜色用 lineno 色、主文本 fg。
+
+**编辑器视图**:
+
+```python
+    def set_display(self, show_ws: bool, wrap: bool, tab_w: int) -> None:
+        from PySide6.QtGui import QTextOption
+
+        for edit in (self.left_edit, self.right_edit):
+            opt = edit.document().defaultTextOption()
+            flags = opt.flags()
+            if show_ws:
+                flags |= QTextOption.Flag.ShowTabsAndSpaces | QTextOption.Flag.ShowLineAndParagraphSeparators
+            else:
+                flags &= ~(QTextOption.Flag.ShowTabsAndSpaces | QTextOption.Flag.ShowLineAndParagraphSeparators)
+            opt.setFlags(flags)
+            edit.document().setDefaultTextOption(opt)
+            edit.setWordWrapMode(QTextOption.WrapMode.WordWrap if wrap else QTextOption.WrapMode.NoWrap)
+            fm = edit.fontMetrics()
+            edit.setTabStopDistance(tab_w * fm.horizontalAdvance(" "))
+```
+
+**选项接线**:OPTION_DEFAULTS 三键;options_dialog 文本视图页:「显示空白字符」checkbox、「自动换行」checkbox、「Tab 宽度」spin(2–8);`_apply_options` 广播:
+
+```python
+        sw = bool(opts.get("appearance/show_whitespace", False))
+        wr = bool(opts.get("appearance/wrap", False))
+        tw = int(opts.get("appearance/tab_width", 4))
+        for s in self._sessions:
+            if hasattr(s, "set_display_options"):
+                s.set_display_options(sw, wr, tw)
+```
+
+`TextCompareSession.set_display_options` 转发当前视图(富→TextCompareView→两栏;编辑→editor_view);TripleSession 转发三栏(继承 DiffTextView 即得)。已开会话新建时不追溯——选项保存/应用时广播即覆盖(与字体广播同模式)。
+
+- [ ] **Step 4: 测试通过 + 全套件绿 → Step 5: Commit**
+
+```bash
+git add -A src/twinscope tests/gui
+git commit -m "feat(gui): 显示控制(空白字符可视化/自动换行两视图/Tab宽度/变高行虚拟化)"
+```
+
+**申报点预告**:富视图 wrap 双栏错位(用户已接受);折行按字符累计与 drawText 切片的宽度一致性;折叠 provider×wrap 叠加的高度合成。
+
+---
+
+### Task 7: 表格比较(core/table.py + 表格视图 + TABLE 会话)
 
 **Files:**
 - Create: `src/twinscope/core/table.py`
@@ -1379,7 +1508,7 @@ git commit -m "feat(gui): 表格比较(CSV/TSV 解析/行序与主键对齐/双�
 
 ---
 
-### Task 7: 积压收尾 + README + 终验收
+### Task 8: 积压收尾 + README + 终验收
 
 **Files:**
 - Create: `tests/gui/helpers.py`
@@ -1449,3 +1578,5 @@ git commit -m "chore: 二期积压收尾(helpers合并/lint扩展/ruff配置/行
 1. **Spec 覆盖**:§2 编辑模式→Task 3/4;§3 高亮→Task 1/2;§4 折叠→Task 5;§5 表格→Task 6;§6 积压→Task 7;§7 验收→各任务+Task 7 Step 6。无缺口。
 2. **占位符**:三处草稿注释已就地标注"实现时删除/以真实签名为准"(`_align_row` 的 op 遍历、TableModel.columnCount、FoldController._total)——这是对"现实代码优先"协议的显式委托,非 TBD。
 3. **类型一致性**:`detect_language`/`highlight_palette`/`EditorHighlighter`/`build_fold_segments`/`FoldController`/`parse_table`/`align_tables`/`TableDiffResult`/`AlignedTableRow` 在定义与消费任务间签名一致。
+
+### Task 6 追加(用户需求:显示空白/自动换行/Tab宽度;用户裁决=两视图都支持,富视图变高行重写+双栏错位接受;表格→Task 7、积压→Task 8 顺延)
