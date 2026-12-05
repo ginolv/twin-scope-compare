@@ -1,0 +1,476 @@
+"""Task 4:复制到对侧 + 保存(Ctrl+S)——映射定位/编码保留/空白另存为/三选确认。
+
+覆盖:
+- copy_to_other_side:映射位置**插入**语义(不删除对侧原有行,任务简报裁决)、
+  无映射行取最近已映射邻行之后、两侧无任何映射行 False no-op、原生撤销栈(AC-03-10)
+- set_side_text 同文跳过 + 编辑态 F5 清脏与缓存同步(Task 3 评审强制条件 2)
+- save_side:file 写回探测编码保留 / clipboard no-target / blank 另存为 / 失败与取消
+- 主窗:act_save/act_copy_lr/act_copy_rl 上下文门控、Ctrl+S/Ctrl+←/→ 快捷键、
+  _save_current、_confirm_discard 三选(保存并继续/放弃修改/取消,强制条件 1)
+"""
+import builtins
+
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtGui import QShortcut, QTextCursor
+from PySide6.QtWidgets import QMessageBox
+
+from twinscope.gui import main_window as mw
+from twinscope.gui.session import SessionKind, SideSource, TextCompareSession
+from twinscope.gui.theme import view_colors
+
+# save_side 直接调用内建 open(不经模块属性),拦截须打在 builtins 上;
+# 只拦写模式,读(loader 探测/对话框)放行
+_REAL_OPEN = builtins.open
+
+
+def _boom_open(path, mode="r", *a, **k):
+    if any(m in mode for m in ("w", "a", "x")):
+        raise OSError("disk full")
+    return _REAL_OPEN(path, mode, *a, **k)
+
+
+class FakeWorker(QObject):
+    """替身 Worker:只保留信号挂接面,不发线程(同 test_edit_mode 模式)。"""
+
+    progressed = Signal(int, int, str)
+    done = Signal(object)
+    failed = Signal(str)
+    was_cancelled = Signal()
+
+    def __init__(self, *a, **k) -> None:
+        super().__init__()
+
+    def start(self) -> None:
+        pass
+
+    def cancel(self) -> None:
+        pass
+
+    def isRunning(self) -> bool:
+        return False
+
+    def wait(self, ms: int = 0) -> bool:
+        return True
+
+
+def _files(tmp_path, ext="txt"):
+    # newline="\n":钉住 LF,断言不经平台换行翻译(与 test_edit_mode 一致)
+    a = tmp_path / f"a.{ext}"
+    a.write_text("alpha\nbeta\n", encoding="utf-8", newline="\n")
+    b = tmp_path / f"b.{ext}"
+    b.write_text("alpha\ngamma\n", encoding="utf-8", newline="\n")
+    return str(a), str(b)
+
+
+def _rich_session(tmp_path, **kw):
+    a, b = _files(tmp_path, ext=kw.pop("ext", "txt"))
+    kw.setdefault("kind", SessionKind.TEXT)
+    kw.setdefault("title", "a.txt")
+    return TextCompareSession(
+        view_colors("light"), SideSource.file(a), SideSource.file(b), **kw
+    )
+
+
+def _stub_question(monkeypatch, answer):
+    """QMessageBox.question 替身:返回预设按钮并记录调用。"""
+    calls: list = []
+    monkeypatch.setattr(
+        QMessageBox, "question",
+        staticmethod(lambda *a, **k: (calls.append(a), answer)[1]),
+    )
+    return calls
+
+
+def _stub_save_file_dialog(monkeypatch, result: str):
+    """QFileDialog.getSaveFileName 替身(blank_text_view 方法内 import 该类)。"""
+    from PySide6.QtWidgets import QFileDialog
+
+    monkeypatch.setattr(
+        QFileDialog, "getSaveFileName",
+        staticmethod(lambda *a, **k: (result, "")),
+    )
+
+
+def _window(qapp, monkeypatch):
+    monkeypatch.setattr(mw, "Worker", FakeWorker)
+    w = mw.MainWindow()
+    yield w
+    w.close()
+
+
+def _editing_session(tmp_path):
+    """富路由会话并进入编辑态(编辑器视图已预填缓存,与真实 F4 路径一致)。"""
+    s = _rich_session(tmp_path)
+    s.set_view_mode("editing")
+    return s
+
+
+def _cursor_at(edit, line: int, select_to: int | None = None) -> None:
+    """把该侧光标放到第 line 行行首;select_to 给出时选中 [line, select_to] 整行。"""
+    doc = edit.document()
+    cur = edit.textCursor()
+    cur.setPosition(doc.findBlockByNumber(line).position())
+    if select_to is not None:
+        b = doc.findBlockByNumber(select_to)
+        cur.setPosition(b.position() + b.length() - 1, QTextCursor.MoveMode.KeepAnchor)
+    edit.setTextCursor(cur)
+
+
+# ---- copy_to_other_side:映射定位插入(视图层) ----
+
+def test_copy_current_line_to_other_side(qapp, tmp_path):
+    s = _editing_session(tmp_path)
+    ev = s.editor_view
+    _cursor_at(ev.left_edit, 0)  # 第 0 行行首,无选区
+    assert ev.copy_to_other_side("left") is True
+    # 插入语义:left 第 0 行插入到映射行(right 第 0 行)之前,原有内容后移
+    assert ev.right_edit.toPlainText() == "alpha\nalpha\ngamma\n"
+
+
+def test_copy_selection_inserts_at_mapped_position(qapp, tmp_path):
+    s = _editing_session(tmp_path)
+    ev = s.editor_view
+    _cursor_at(ev.left_edit, 0, select_to=1)  # 选中左第 0-1 行
+    assert ev.copy_to_other_side("left") is True
+    assert ev.right_edit.toPlainText() == "alpha\nbeta\nalpha\ngamma\n", \
+        "选区两行插入到映射行之前,原内容保留(插入语义,不替换)"
+
+
+def test_copy_unmapped_line_after_nearest_mapped_neighbor(qapp, tmp_path):
+    a = tmp_path / "a.txt"
+    a.write_text("alpha\nbeta\ndelta\n", encoding="utf-8", newline="\n")
+    b = tmp_path / "b.txt"
+    b.write_text("alpha\ngamma\n", encoding="utf-8", newline="\n")
+    s = TextCompareSession(
+        view_colors("light"), SideSource.file(str(a)), SideSource.file(str(b)),
+        kind=SessionKind.TEXT,
+    )
+    s.set_view_mode("editing")
+    ev = s.editor_view
+    _cursor_at(ev.left_edit, 2)  # 左第 2 行(delta)为单侧填充行,无映射
+    assert ev.copy_to_other_side("left") is True
+    # 最近已映射邻行 = 左第 1 行(→ 右第 1 行)→ 其后插入
+    assert ev.right_edit.toPlainText() == "alpha\ngamma\ndelta\n"
+
+
+def test_copy_returns_false_when_no_mapped_rows(qapp):
+    from twinscope.gui.blank_text_view import TextEditorView
+
+    v = TextEditorView(view_colors("light"), (True, "x\n"), (True, ""))  # 单侧全填充
+    assert v.copy_to_other_side("left") is False
+    assert v.right_edit.toPlainText() == ""  # no-op
+    v.left_edit.setPlainText("")
+    v.right_edit.setPlainText("")
+    v._recompute()  # 全同(双空)→ mapping 无任何映射行
+    assert v.copy_to_other_side("right") is False
+    assert v.left_edit.toPlainText() == ""
+
+
+def test_copy_without_result_returns_false(qapp):
+    from twinscope.gui.blank_text_view import TextEditorView
+
+    v = TextEditorView(view_colors("light"))  # 双空 → 构造期不重算,_last_result=None
+    assert v._last_result is None
+    assert v.copy_to_other_side("left") is False
+
+
+def test_copy_undo_restores_original_and_diff(qapp, tmp_path):
+    s = _editing_session(tmp_path)
+    ev = s.editor_view
+    before_stats = ev.stats_label.text()
+    _cursor_at(ev.left_edit, 0)
+    assert ev.copy_to_other_side("left") is True
+    assert ev.right_edit.toPlainText() != "alpha\ngamma\n"
+    ev._recompute()  # 插入后防抖重算(测试手动触发)
+    assert ev.stats_label.text() != before_stats
+    ev.right_edit.undo()  # AC-03-10:原生撤销栈覆盖
+    assert ev.right_edit.toPlainText() == "alpha\ngamma\n"
+    ev._recompute()
+    assert ev.stats_label.text() == before_stats, "撤销恢复原文本与差异状态"
+
+
+# ---- set_side_text 同文跳过 + 编辑态 F5 清脏(Task 3 评审强制条件 2) ----
+
+def test_set_side_text_same_text_skips_churn(qapp, tmp_path):
+    s = _editing_session(tmp_path)
+    ev = s.editor_view
+    hits: list = []
+    ev.left_edit.textChanged.connect(lambda: hits.append(1))
+    ev.set_side_text("left", "alpha\nbeta\n")  # 与当前同文
+    assert hits == [], "同文不得触发 textChanged(避免防抖重算 churn)"
+    assert not ev._debounce.isActive()
+    ev.set_side_text("left", "alpha\nBETA\n")
+    assert hits == [1]  # 内容不同照常替换
+    assert ev._debounce.isActive()
+
+
+def test_f5_in_editing_unchanged_file_not_dirty(qapp, tmp_path):
+    """强制条件 2:编辑态 F5,文件未变 → 不误报脏(修 textChanged 假脏)。"""
+    s = _editing_session(tmp_path)
+    ev = s.editor_view
+    s.reload("left")
+    assert ev.left_edit.toPlainText() == "alpha\nbeta\n"
+    assert not ev.left_edit.isReadOnly()
+    assert not s.is_dirty
+    assert not ev._debounce.isActive(), "同文跳过 setPlainText"
+
+
+def test_f5_after_external_change_updates_and_not_dirty(qapp, tmp_path):
+    """强制条件 2:外部改盘后 F5 → 编辑器更新为新盘文且不脏(缓存同步)。"""
+    s = _editing_session(tmp_path)
+    a = s.l_src.value
+    with open(a, "w", encoding="utf-8", newline="\n") as f:
+        f.write("alpha\nbeta2\n")
+    s.reload("left")
+    assert s.editor_view.left_edit.toPlainText() == "alpha\nbeta2\n"
+    assert not s.is_dirty
+    assert s._text_cache["left"] == "alpha\nbeta2\n", "重载后缓存同步(否则后续比较用旧缓存误报脏)"
+
+
+def test_edit_then_f5_replaces_content_and_cleans(qapp, tmp_path):
+    """编辑 → F5:该侧重置为磁盘文本(重载语义),脏标记随之清除。"""
+    s = _editing_session(tmp_path)
+    ev = s.editor_view
+    ev.left_edit.setPlainText("alpha\nBETA\n")
+    assert s.is_dirty
+    s.reload("left")
+    assert ev.left_edit.toPlainText() == "alpha\nbeta\n"
+    assert not s.is_dirty, "F5 该侧重置为盘文 = 干净基线"
+
+
+# ---- save_side:file / clipboard / blank / 失败 ----
+
+def test_save_file_side_writes_disk_returns_saved(qapp, tmp_path):
+    s = _editing_session(tmp_path)
+    a = s.l_src.value
+    s.editor_view.left_edit.setPlainText("alpha\nBETA\n")
+    st = s.save_side("left")
+    assert st == "saved"
+    with open(a, encoding="utf-8", newline="") as f:
+        assert f.read() == "alpha\nBETA\n"
+    assert s._text_cache["left"] == "alpha\nBETA\n"
+    assert not s.is_dirty, "保存成功清脏"
+
+
+def test_save_writes_newline_verbatim_no_platform_translation(qapp, tmp_path):
+    """newline="":编辑器文本按原样落盘(Windows 不做 \n→\r\n 翻译)。"""
+    s = _editing_session(tmp_path)
+    a = s.l_src.value
+    s.editor_view.left_edit.setPlainText("l1\nl2\n")
+    assert s.save_side("left") == "saved"
+    with open(a, "rb") as _f:
+        assert _f.read() == b"l1\nl2\n"
+
+
+def test_save_gbk_file_preserves_encoding(qapp, tmp_path):
+    """GBK 文件:编辑改一行 → save → 磁盘 bytes 仍可 gbk 解码(探测编码保留)。"""
+    a = tmp_path / "gbk.txt"
+    a.write_bytes(b"\xd6\xd0\xce\xc4\n")  # gbk "中文\n"
+    s = TextCompareSession(
+        view_colors("light"), SideSource.file(str(a)), SideSource.blank(""),
+        kind=SessionKind.TEXT_COMPARE,
+    )
+    s.set_view_mode("editing")  # 无缓存 → _read_file 同步兜底并回填探测编码
+    # charset-normalizer 对该样本返回 gb18030(gbk 超集,字节兼容)——断言 gbk 族而非精确名
+    assert s._encodings["left"] in ("gbk", "gb18030", "cp936"), "同步兜底读取须回填编码(F4 先于 worker 亦然)"
+    s.editor_view.left_edit.setPlainText("中文\n补充\n")
+    assert s.save_side("left") == "saved"
+    assert a.read_bytes().decode("gbk") == "中文\n补充\n"
+
+
+def test_save_clipboard_side_returns_no_target(qapp, tmp_path):
+    a, _ = _files(tmp_path)
+    s = TextCompareSession(
+        view_colors("light"), SideSource.file(a), SideSource.clipboard("clip\n"),
+        kind=SessionKind.TEXT_COMPARE,
+    )
+    s.set_view_mode("editing")
+    assert s.save_side("right") == "no-target"
+
+
+def test_save_blank_side_saves_via_dialog(qapp, tmp_path, monkeypatch):
+    s = TextCompareSession(
+        view_colors("light"), SideSource.blank(""), SideSource.blank(""),
+        kind=SessionKind.TEXT_COMPARE,
+    )
+    s.set_view_mode("editing")
+    s.editor_view.left_edit.setPlainText("scratch draft\n")
+    out = tmp_path / "out.txt"
+    _stub_save_file_dialog(monkeypatch, str(out))
+    st = s.save_side("left")
+    assert st == "saved-as"
+    assert out.read_text(encoding="utf-8") == "scratch draft\n"
+    assert s._text_cache["left"] == "scratch draft\n"
+    assert not s.is_dirty
+
+
+def test_save_blank_side_dialog_cancelled(qapp, tmp_path, monkeypatch):
+    s = TextCompareSession(
+        view_colors("light"), SideSource.blank(""), SideSource.blank(""),
+        kind=SessionKind.TEXT_COMPARE,
+    )
+    s.set_view_mode("editing")
+    s.editor_view.left_edit.setPlainText("draft\n")
+    _stub_save_file_dialog(monkeypatch, "")  # 对话框取消 → 空路径
+    assert s.save_side("left") == "cancelled"
+    assert s.is_dirty, "取消保存不清脏"
+
+
+def test_save_failure_returns_failed_and_reports(qapp, tmp_path, monkeypatch):
+    monkeypatch.setattr(builtins, "open", _boom_open)  # 内建 open 打在 builtins;写模式炸,读放行
+    s = _editing_session(tmp_path)
+    s.editor_view.left_edit.setPlainText("alpha\nBETA\n")
+    assert s.save_side("left") == "failed"
+    assert "保存失败" in (s.pending_status or "")
+    assert s.is_dirty, "失败不清脏"
+
+
+# ---- 主窗:_save_current / act 门控 / 快捷键 / 浏览态提示 ----
+
+def test_save_current_saves_both_sides_clears_dirty_marker(qapp, tmp_path, monkeypatch):
+    a, b = _files(tmp_path)
+    w = next(_window(qapp, monkeypatch))
+    w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
+    s = w._sessions[0]
+    w._toggle_edit_mode()
+    s.editor_view.left_edit.setPlainText("alpha\nBETA\n")
+    assert w.tabs.tabText(w.tabs.indexOf(s)) == f"● {s.title}"
+    statuses = w._save_current()
+    assert statuses == {"left": "saved", "right": "saved"}
+    with open(a, encoding="utf-8", newline="") as _f:
+        assert _f.read() == "alpha\nBETA\n"
+    assert not s.is_dirty
+    assert w.tabs.tabText(w.tabs.indexOf(s)) == s.title, "保存后 ● 标记刷新"
+    assert w.statusBar().currentMessage() == "已保存"
+
+
+def test_save_current_no_target_hints_and_breaks(qapp, tmp_path, monkeypatch):
+    a, _ = _files(tmp_path)
+    w = next(_window(qapp, monkeypatch))
+    s = TextCompareSession(
+        view_colors("light"), SideSource.file(a), SideSource.clipboard("clip\n"),
+        kind=SessionKind.TEXT_COMPARE, title="t",
+    )
+    w._add_session(s)
+    s.set_view_mode("editing")  # 编辑器路由:程序化进入(窗口 F4 仅富路由)
+    s.editor_view.left_edit.setPlainText("alpha\nBETA\n")
+    statuses = w._save_current()
+    assert statuses == {"left": "saved", "right": "no-target"}
+    assert w.statusBar().currentMessage() == "粘贴板侧无保存目标"
+
+
+def test_save_current_not_editing_returns_none(qapp, tmp_path, monkeypatch):
+    a, b = _files(tmp_path)
+    w = next(_window(qapp, monkeypatch))
+    w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
+    before = w.statusBar().currentMessage()
+    assert w._save_current() is None, "浏览态无编辑器文本可保存"
+    assert w.statusBar().currentMessage() == before
+
+
+def test_act_save_and_copy_context_matrix(qapp, tmp_path, monkeypatch):
+    a, b = _files(tmp_path)
+    w = next(_window(qapp, monkeypatch))
+    w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
+    s = w._sessions[0]
+    acts = (w.act_save, w.act_copy_lr, w.act_copy_rl)
+    assert all(not act.isEnabled() for act in acts), "浏览态禁用"
+    w._toggle_edit_mode()
+    assert s.is_editing
+    assert all(act.isEnabled() for act in acts), "编辑态启用"
+    w._toggle_edit_mode()  # 干净退出 → browse
+    assert all(not act.isEnabled() for act in acts)
+    # 非文本会话:禁用
+    l = tmp_path / "l"
+    l.mkdir()
+    w._create_folder_session(str(l), str(l))
+    assert all(not act.isEnabled() for act in acts)
+
+
+def test_save_and_copy_shortcuts_installed(qapp, monkeypatch):
+    w = next(_window(qapp, monkeypatch))
+    assert w.act_save.text() == "保存"
+    assert w.act_copy_lr.text() == "→ 复制到右侧"
+    assert w.act_copy_rl.text() == "← 复制到左侧"
+    keys = {s.key().toString() for s in w.findChildren(QShortcut)}
+    assert {"Ctrl+S", "Ctrl+Right", "Ctrl+Left"} <= keys
+
+
+def test_copy_attempt_in_browse_shows_hint(qapp, tmp_path, monkeypatch):
+    a, b = _files(tmp_path)
+    w = next(_window(qapp, monkeypatch))
+    w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
+    w._copy_to_other_side("left")  # 浏览态尝试
+    assert w.statusBar().currentMessage() == "进入编辑模式(F4)后可复制到对侧"
+    l = tmp_path / "l"
+    l.mkdir()
+    w._create_folder_session(str(l), str(l))
+    w._copy_to_other_side("right")  # 非文本会话:同样提示
+    assert w.statusBar().currentMessage() == "进入编辑模式(F4)后可复制到对侧"
+
+
+def test_copy_side_forwarded_via_session(qapp, tmp_path):
+    s = _editing_session(tmp_path)
+    _cursor_at(s.editor_view.left_edit, 0)
+    assert s.copy_side("left") is True
+    assert s.editor_view.right_edit.toPlainText() == "alpha\nalpha\ngamma\n"
+    s.mark_clean()
+    s.set_view_mode("browse")
+    assert s.copy_side("left") is False, "浏览态无编辑器视图 → False"
+
+
+# ---- _confirm_discard 三选(Task 3 评审强制条件 1) ----
+
+def test_confirm_discard_save_and_continue_proceeds(qapp, tmp_path, monkeypatch):
+    a, b = _files(tmp_path)
+    w = next(_window(qapp, monkeypatch))
+    w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
+    s = w._sessions[0]
+    w._toggle_edit_mode()
+    s.editor_view.left_edit.setPlainText("alpha\nBETA\n")
+    _stub_question(monkeypatch, QMessageBox.StandardButton.Save)
+    assert w._confirm_discard(s) is True, "保存并继续 → 放行"
+    with open(a, encoding="utf-8", newline="") as _f:
+        assert _f.read() == "alpha\nBETA\n", "先落盘"
+    assert not s.is_dirty, "dirty 清除"
+
+
+def test_confirm_discard_save_failed_stays_editing(qapp, tmp_path, monkeypatch):
+    monkeypatch.setattr(builtins, "open", _boom_open)  # 同上:内建拦截,写模式炸
+    a, b = _files(tmp_path)
+    w = next(_window(qapp, monkeypatch))
+    w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
+    s = w._sessions[0]
+    w._toggle_edit_mode()
+    s.editor_view.left_edit.setPlainText("alpha\nBETA\n")
+    _stub_question(monkeypatch, QMessageBox.StandardButton.Save)
+    assert w._confirm_discard(s) is False, "保存失败视同取消"
+    assert s.is_editing and s.is_dirty, "留在编辑态且保持脏标记"
+
+
+def test_confirm_discard_discard_and_cancel_regression(qapp, tmp_path, monkeypatch):
+    a, b = _files(tmp_path)
+    w = next(_window(qapp, monkeypatch))
+    w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
+    s = w._sessions[0]
+    w._toggle_edit_mode()
+    s.editor_view.left_edit.setPlainText("alpha\nBETA\n")
+    _stub_question(monkeypatch, QMessageBox.StandardButton.Discard)
+    assert w._confirm_discard(s) is True  # 放弃修改(Task 3 行为保持)
+    _stub_question(monkeypatch, QMessageBox.StandardButton.Cancel)
+    s.editor_view.left_edit.setPlainText("alpha\nBETA2\n")
+    assert w._confirm_discard(s) is False  # 取消
+
+
+def test_close_session_save_and_continue(qapp, tmp_path, monkeypatch):
+    a, b = _files(tmp_path)
+    w = next(_window(qapp, monkeypatch))
+    w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
+    s = w._sessions[0]
+    w._toggle_edit_mode()
+    s.editor_view.left_edit.setPlainText("alpha\nBETA\n")
+    _stub_question(monkeypatch, QMessageBox.StandardButton.Save)
+    w._close_session(w.tabs.indexOf(s))
+    assert s not in w._sessions, "保存并继续 → 关闭放行"
+    with open(a, encoding="utf-8", newline="") as _f:
+        assert _f.read() == "alpha\nBETA\n"

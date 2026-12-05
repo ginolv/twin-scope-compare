@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from ..core.diff.engine import compare
 from ..core.rules.ruleset import BUILT_IN, RuleSet
+from ..core.types import TextDiffResult
 from .editor_highlighter import EditorHighlighter
 from .highlight_palette import highlight_palette
 from .session import SessionKind, SessionView
@@ -70,10 +71,12 @@ class TextEditorView(SessionView):
             "right": EditorHighlighter(self.right_edit.document(), None, self._hl_palette, True),
         }
         self.stats_label = QLabel("键入后自动比较")
+        # 最近一次 diff 结果(Task 4:copy_to_other_side 按其映射定位插入)
+        self._last_result: TextDiffResult | None = None
         save_l = QPushButton("左另存为…")
         save_r = QPushButton("右另存为…")
-        save_l.clicked.connect(lambda: self._save_as_dialog("left"))
-        save_r.clicked.connect(lambda: self._save_as_dialog("right"))
+        save_l.clicked.connect(lambda: self.save_as("left"))
+        save_r.clicked.connect(lambda: self.save_as("right"))
 
         sides = QHBoxLayout()
         sides.addWidget(self.left_edit, 1)
@@ -100,10 +103,16 @@ class TextEditorView(SessionView):
             self._recompute()  # 预填即算;双空白保持「键入后自动比较」初值
 
     def set_side_text(self, side: str, text: str, editable: bool | None = None) -> None:
-        """换源/重载:替换该侧内容(setPlainText 触发 textChanged → 防抖重算)。"""
+        """换源/重载:替换该侧内容(setPlainText 触发 textChanged → 防抖重算)。
+
+        Task 4 修订①:同文跳过 setPlainText —— 内容未变的 F5/换源不再触发
+        textChanged→防抖重算 churn,也不会假置脏(编辑态 F5 假脏修复的守卫之一)。
+        """
         edit = self.left_edit if side == "left" else self.right_edit
         if editable is not None:
             edit.setReadOnly(not editable)
+        if edit.toPlainText() == text:
+            return
         edit.setPlainText(text)
 
     # ---- 脏跟踪(Task 3:未保存修改的拦截与 ● 标题依据) ----
@@ -126,6 +135,54 @@ class TextEditorView(SessionView):
         """两侧当前文本(Task 4 保存用)。"""
         return self.left_edit.toPlainText(), self.right_edit.toPlainText()
 
+    # ---- 复制到对侧(Task 4,FR-03-10/AC-03-10) ----
+    def copy_to_other_side(self, side: str) -> bool:
+        """当前侧光标行/选区 → 对侧 diff 映射位置**插入**(可原生撤销)。
+
+        目标行:选区首行在对侧的映射行(RowMapping 为原文行号,None=填充);
+        该行未映射(填充行/防抖未重算的新行)→ 最近已映射邻行映射位置之后插入;
+        之前无已映射邻行 → 对侧首个映射行之前。
+        插入语义:不删除对侧原有行(任务简报裁决 —— 结构化替换需行级删除编排,收益低)。
+        返回 True=已插入;False=无比较结果或两侧无任何映射行(无从定位,no-op)。
+        """
+        src = self.left_edit if side == "left" else self.right_edit
+        dst = self.right_edit if side == "left" else self.left_edit
+        r = self._last_result
+        if r is None:
+            return False
+        # 原文行号 → 对侧原文行号(取自最近一次 diff 的行映射)
+        fwd: dict[int, int] = {}
+        bwd: dict[int, int] = {}
+        for m in r.mapping:
+            if m.left is not None and m.right is not None:
+                fwd[m.left] = m.right
+                bwd[m.right] = m.left
+        other = fwd if side == "left" else bwd
+        if not other:
+            return False  # 两侧无任何映射行(单侧全填充/双空)→ 无锚点,不动作
+        cur = src.textCursor()
+        a_lo = min(cur.selectionStart(), cur.selectionEnd())
+        a_lo_blk = src.document().findBlock(a_lo).blockNumber()
+        # selectedText 以 \u2029 为行分隔(Qt 契约),归一为 \n
+        text = cur.selectedText().replace("\u2029", "\n")
+        if text.endswith("\n"):  # 选区末尾含块分隔符时去掉,避免多插空行
+            text = text[:-1]
+        if not text:  # 无选区 → 当前整行
+            text = src.document().findBlockByNumber(a_lo_blk).text()
+        target = other.get(a_lo_blk)
+        if target is None:
+            before = [k for k in other if k <= a_lo_blk]
+            if before:
+                target = other[max(before)] + 1
+            else:
+                target = min(other.values())
+        lines = text.split("\n")
+        dst_cur = dst.textCursor()
+        block = dst.document().findBlockByNumber(min(target, dst.document().blockCount() - 1))
+        dst_cur.setPosition(block.position())
+        dst_cur.insertText("\n".join(lines) + "\n")
+        return True
+
     # ---- 语法高亮(Task 2:语言由会话层注入;开关即时生效) ----
     def set_side_language(self, side: str, lang: str | None) -> None:
         """按会话来源扩展名设置该侧语言(file 侧之外传 None)。"""
@@ -145,6 +202,7 @@ class TextEditorView(SessionView):
         result = compare(
             self.left_edit.toPlainText(), self.right_edit.toPlainText(), self._rules
         )
+        self._last_result = result  # Task 4:copy_to_other_side 按最近映射定位
         if result.identical:
             self.stats_label.setText("两侧文本相同")
         else:
@@ -177,22 +235,27 @@ class TextEditorView(SessionView):
                     selections.append(sel)
             edit.setExtraSelections(selections)
 
-    def _save_as_dialog(self, side: str) -> None:
-        from PySide6.QtWidgets import QFileDialog
+    def save_as(self, side: str, path: str | None = None) -> str | None:
+        """另存该侧:缺省弹「另存为」对话框(Task 4 起可由 save_side 带路径直存)。
 
-        path, _ = QFileDialog.getSaveFileName(self, "另存为", "", "文本 (*.txt)")
-        if path:
-            self.save_as(side, path)
+        返回落盘路径;取消对话框/拒绝覆盖 → None(调用方按 cancelled 处理)。
+        一期契约保留:utf-8 落盘,newline="" 按编辑器文本原样写。
+        """
+        if path is None:
+            from PySide6.QtWidgets import QFileDialog
 
-    def save_as(self, side: str, path: str) -> None:
+            path, _ = QFileDialog.getSaveFileName(self, "另存为", "", "文本 (*.txt)")
+            if not path:
+                return None
         edit = self.left_edit if side == "left" else self.right_edit
         if os.path.exists(path):
             ans = QMessageBox.question(self, "覆盖确认", f"{path} 已存在,覆盖吗?")
             if ans != QMessageBox.StandardButton.Yes:
-                return
+                return None
         with open(path, "w", encoding="utf-8", newline="") as f:
             f.write(edit.toPlainText())
         self.statusMessage.emit(f"已保存:{path}")
+        return path
 
     def set_font(self, family: str, size: int) -> None:
         for edit in (self.left_edit, self.right_edit):

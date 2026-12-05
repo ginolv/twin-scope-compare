@@ -195,6 +195,12 @@ class MainWindow(QMainWindow):
         can_edit = isinstance(cur, TextCompareSession) and cur.is_rich  # Task 3
         self.act_edit.setEnabled(can_edit)
         self.act_edit.setText("退出编辑" if can_edit and cur.is_editing else "编辑")
+        # 保存/复制到对侧(Task 4):仅编辑态(存在编辑器视图)可用
+        editing = isinstance(cur, TextCompareSession) and cur.is_editing \
+            and cur.editor_view is not None
+        self.act_save.setEnabled(editing)
+        self.act_copy_lr.setEnabled(editing)
+        self.act_copy_rl.setEnabled(editing)
         is_folder = bool(cur and cur.can_filter)
         # 程序化同步期间阻断 toggled:避免回写 _apply_filter_menu 造成多余重过滤
         for i, act in enumerate(self._filter_actions):
@@ -380,6 +386,16 @@ class MainWindow(QMainWindow):
         self.act_compare.triggered.connect(self._run_current_compare)
         tb.addAction(self.act_compare)
         tb.addAction(self.act_edit)  # 编辑模式(Task 3):与视图菜单共用同一 QAction
+        # 保存与复制到对侧(Task 4):仅编辑态启用(_update_action_context 门控)
+        self.act_save = QAction("保存", self)
+        self.act_save.triggered.connect(lambda: self._save_current())
+        tb.addAction(self.act_save)
+        self.act_copy_lr = QAction("→ 复制到右侧", self)
+        self.act_copy_lr.triggered.connect(lambda: self._copy_to_other_side("left"))
+        tb.addAction(self.act_copy_lr)
+        self.act_copy_rl = QAction("← 复制到左侧", self)
+        self.act_copy_rl.triggered.connect(lambda: self._copy_to_other_side("right"))
+        tb.addAction(self.act_copy_rl)
         self.act_prev_diff = QAction("上一个差异", self)
         self.act_prev_diff.triggered.connect(self._prev_diff)
         self.act_next_diff = QAction("下一个差异", self)
@@ -855,19 +871,65 @@ class MainWindow(QMainWindow):
         self._refresh_tab_title(s)
 
     def _confirm_discard(self, session: SessionView) -> bool:
-        """未保存修改确认:True=放弃修改继续(False=取消)。
+        """未保存修改三选确认(spec §2.3:保存并继续/放弃修改/取消)。
 
-        规格为三选(保存并继续/放弃修改/取消);「保存并继续」依赖 Task 4 的
-        _save_current,本任务先提供 放弃/取消 两键,Task 4 落地时补 Save 分支。
+        True=继续:未 dirty 直接放行;选「放弃修改」;或选「保存并继续」且两侧
+        saved/saved-as(clipboard 侧无写回目标不阻断)。False=留在原状态:
+        取消,或「保存并继续」中保存失败/被取消(视同取消,保持编辑态与脏标记)。
         """
         if not getattr(session, "is_dirty", False):
             return True
         ans = QMessageBox.question(
-            self, "未保存的修改", "有未保存的修改,放弃修改并继续吗?",
-            QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+            self, "未保存的修改", "有未保存的修改:保存并继续 / 放弃修改 / 取消?",
+            QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
+        if ans == QMessageBox.StandardButton.Save:
+            statuses = self._save_current(session)
+            if statuses and all(
+                st in ("saved", "saved-as", "no-target") for st in statuses.values()
+            ):
+                session.mark_clean()  # 保存成功 = 干净基线(save_side 已清脏,此处幂等)
+                return True
+            return False
         return ans == QMessageBox.StandardButton.Discard
+
+    # ---- 保存与复制到对侧(Task 4:Ctrl+S / 工具栏 →←) ----
+    def _save_current(self, session: SessionView | None = None) -> dict[str, str] | None:
+        """保存当前编辑会话两侧(Ctrl+S 与「保存并继续」共用)。
+
+        逐侧 save_side;返回各侧状态,None=无编辑中的文本会话(不动作)。
+        failed/cancelled → 停止保存另一侧;no-target → 提示「粘贴板侧无保存目标」
+        后停止(后续侧不再尝试)。全程结束 → 「已保存」并刷新 ● 标题。
+        """
+        s = session if session is not None else self._current_session()
+        if not isinstance(s, TextCompareSession) or not s.is_editing \
+                or s.editor_view is None:
+            return None
+        statuses: dict[str, str] = {}
+        for side in ("left", "right"):
+            st = s.save_side(side)
+            statuses[side] = st
+            if st in ("failed", "cancelled"):
+                break
+            if st == "no-target":
+                self.statusBar().showMessage("粘贴板侧无保存目标")
+                break
+        else:
+            self.statusBar().showMessage("已保存")
+        self._refresh_tab_title(s)  # 保存成功清脏 → ● 标记即时刷新
+        return statuses
+
+    def _copy_to_other_side(self, side: str) -> None:
+        """→/← 复制到对侧(FR-03-10):仅编辑态;浏览态提示 F4 进入。"""
+        s = self._current_session()
+        if not isinstance(s, TextCompareSession) or not s.is_editing \
+                or s.editor_view is None:
+            self.statusBar().showMessage("进入编辑模式(F4)后可复制到对侧")
+            return
+        if not s.copy_side(side):
+            self.statusBar().showMessage("两侧无已映射行,无法复制到对侧")
 
     def _refresh_tab_title(self, session: SessionView) -> None:
         """dirty 会话标题加 ● 前缀;干净还原(编辑器视图脏翻转时经 dirtyChanged 驱动)。"""
@@ -902,6 +964,11 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Shift+F5"), self, lambda: self._reload_current("left"))
         QShortcut(QKeySequence("Ctrl+F5"), self, lambda: self._reload_current("right"))
         QShortcut(QKeySequence("F4"), self, self._toggle_edit_mode)  # 编辑模式开关(Task 3)
+        QShortcut(QKeySequence("Ctrl+S"), self, lambda: self._save_current())  # 保存(Task 4)
+        # 复制到对侧(Task 4):编辑器内 Ctrl+←/→ 被文本控件原生词移动优先
+        # (ShortcutOverride),焦点在编辑器外时快捷键生效;工具栏按钮为主入口
+        QShortcut(QKeySequence("Ctrl+Right"), self, lambda: self._copy_to_other_side("left"))
+        QShortcut(QKeySequence("Ctrl+Left"), self, lambda: self._copy_to_other_side("right"))
 
     def _show_error(self, title: str, msg: str) -> None:
         QMessageBox.critical(self, title, msg)

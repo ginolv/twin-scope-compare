@@ -303,6 +303,40 @@ class TextCompareSession(SessionView):
         if self.editor_view is not None:
             self.editor_view.mark_clean()
 
+    # ---- 保存与复制到对侧(Task 4,Ctrl+S / →← 按钮经主窗转发) ----
+    def save_side(self, side: str) -> str:
+        """保存该侧:file 写回原文件,blank 走「另存为…」,clipboard 无保存目标。
+
+        file 侧按 worker 回填的探测编码写回(_encodings;未回填时兜底 utf-8),
+        newline="" 按编辑器文本原样落盘(不做平台换行翻译);blank 侧弹另存为
+        对话框(取消/拒绝覆盖 → cancelled)。返回 "saved"/"saved-as"/"cancelled"/
+        "no-target"/"failed";成功即同步原文缓存并清脏(视图层单脏标记,整视图置净)。
+        """
+        src = self._side_src(side)
+        if src.kind == "clipboard" or self.editor_view is None:
+            return "no-target"  # 粘贴板侧无写回目标 / 浏览态无编辑器文本可保存
+        text = self.editor_view.texts()[0 if side == "left" else 1]
+        if src.kind == "blank":
+            if self.editor_view.save_as(side) is None:  # 另存为对话框取消/拒绝覆盖
+                return "cancelled"
+        else:
+            enc = self._encodings.get(side, "utf-8")
+            try:
+                with open(src.value, "w", encoding=enc, newline="") as f:
+                    f.write(text)
+            except OSError as exc:
+                self.report_status(f"保存失败:{exc}")
+                return "failed"
+        self._text_cache[side] = text
+        self.editor_view.mark_clean()
+        return "saved-as" if src.kind == "blank" else "saved"
+
+    def copy_side(self, side: str) -> bool:
+        """该侧光标行/选区复制到对侧映射位置(Task 4);浏览态(无编辑器视图)False。"""
+        if self.editor_view is None:
+            return False
+        return self.editor_view.copy_to_other_side(side)
+
     def original_text(self, side: str) -> str | None:
         """进入编辑态前的内存副本;未缓存返回 None。"""
         return self._text_cache.get(side)
@@ -319,7 +353,7 @@ class TextCompareSession(SessionView):
                 text = self._text_cache.get(side)
                 if text is None:  # 缓存缺失按来源兜底:file 同步读 / clipboard 快照 / blank 空
                     if src.kind == "file":
-                        text = self._read_file(src.value) or ""
+                        text = self._read_file(side, src.value) or ""
                         self._text_cache[side] = text
                     else:
                         text = src.value if src.kind == "clipboard" else ""
@@ -342,15 +376,20 @@ class TextCompareSession(SessionView):
         """编辑器视图载荷 (editable, initial_text):file 侧 (False, 内容);clipboard/blank (True, 快照|"")。"""
         src = self._side_src(side)
         if src.kind == "file":
-            return (False, self._read_file(src.value) or "")
+            return (False, self._read_file(side, src.value) or "")
         if src.kind == "clipboard":
             return (True, src.value or "")
         return (True, "")
 
-    def _read_file(self, path: str) -> str | None:
-        """loader 护栏读文件;失败(None)仅状态栏提示,调用方保留原内容。"""
+    def _read_file(self, side: str, path: str) -> str | None:
+        """loader 护栏读文件;失败(None)仅状态栏提示,调用方保留原内容。
+
+        顺带回填该侧探测编码(Task 4 保存用):worker 未回填(_encodings 缺失)时的
+        同步兜底读取(F4 进编辑态/换源/F5 重载)也能拿到真实编码,保存不致误写 utf-8。
+        """
         try:
-            text, _enc = load_text_side(path, self.opt)
+            text, enc = load_text_side(path, self.opt)
+            self._encodings[side] = enc
             return text
         except Exception as exc:  # noqa: BLE001 — 任何装载失败(大小/二进制/IO)均按状态提示降级
             self.report_status(f"读取失败:{exc}")
@@ -413,14 +452,29 @@ class TextCompareSession(SessionView):
     def _reload_side(self, side: str) -> None:
         src = self._side_src(side)
         if src.kind == "clipboard":
-            self._set_side_src(side, SideSource.clipboard(QApplication.clipboard().text()))
+            text = QApplication.clipboard().text()
+            self._set_side_src(side, SideSource.clipboard(text))
             if self.editor_view is not None:
-                self.editor_view.set_side_text(side, self._side_src(side).value)
+                self.editor_view.set_side_text(side, text)
+                self._after_reload_side(side, text)
         elif src.kind == "file" and self.editor_view is not None:
-            text = self._read_file(src.value)
+            text = self._read_file(side, src.value)
             if text is not None:
                 self.editor_view.set_side_text(side, text)  # 失败保留原内容(仅状态栏提示)
+                self._after_reload_side(side, text)
         # blank 侧:无重载语义(内容即所见);富视图 file 侧由 worker 经 loader 重读
+
+    def _after_reload_side(self, side: str, text: str) -> None:
+        """编辑器路由重载收尾(Task 4,Task 3 评审修订②):编辑器现为最新来源文本。
+
+        同步原文缓存并清脏(仅编辑态;浏览态恒净)。修复:编辑态 F5 跳过 worker
+        (reload 仅在 text_view 为 None 时免 rerun),_text_cache 若不同步,后续以
+        陈旧缓存为基线的比较会把磁盘新内容误报为脏。注:视图层单脏标记,清脏属
+        整视图 —— 另一侧未保存编辑同时失去 ● 标记(重载语义 = 该侧重置为来源文本)。
+        """
+        self._text_cache[side] = text
+        if self.is_editing and self.editor_view is not None:
+            self.editor_view.mark_clean()
 
     # ---- 拖放:文件 → 该半区换源;文件夹 → 不支持 ----
     def set_drop_handler(self, handler) -> None:
@@ -448,7 +502,7 @@ class TextCompareSession(SessionView):
         # 富视图路由仍由 worker 经 loader 读取(失败在其内报告),不在换源前预读。
         text: str | None = None
         if self._side_src("right" if side == "left" else "left").kind != "file":
-            text = self._read_file(path)
+            text = self._read_file(side, path)
             if text is None:
                 return "failed-text"
         self._set_side_src(side, SideSource.file(path))
