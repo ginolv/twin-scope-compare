@@ -3530,3 +3530,47 @@ git commit -m "docs: README 一期能力更新与端到端冒烟扩展"
 - 现实代码与 brief 冲突时以现实接口为准+申报偏离
 
 **报告:** `.superpowers/sdd/task-10a-report.md`(完整:RED→GREEN 证据/命令/计数/偏离/自评/冒烟)
+
+---
+### Task 10B: 启动参数入口(位置参数自动建会话)
+
+**依据(绑定契约,必读):** `docs/superpowers/specs/2026-12-05-phase1c-cli-launch-args.md` 第 1、2 节
+前置依赖:Task 10A 的 TEXT_COMPARE(file, blank) 会话能力(单文件参数路由的目标会话)。
+
+**Files:**
+- Create: `src/twinscope/app/launch_args.py`(parse_launch_args 纯函数 + LaunchRequest/LaunchError)
+- Modify: `src/twinscope/gui/main.py`(main(argv) 解析 sys.argv 位置参数并路由)
+- Modify: `src/twinscope/gui/main_window.py`(启动路由消费 LaunchRequest:各会话创建入口复用既有函数)
+- Test: `tests/app/test_launch_args.py`(纯函数矩阵)、`tests/gui/test_launch_routing.py`(路由冒烟)
+
+**Interfaces(绑定):**
+- `parse_launch_args(paths: list[str], isfile: Callable[[str], bool], isdir: Callable[[str], bool], exists: Callable[[str], bool]) -> LaunchRequest | LaunchError`
+- `LaunchRequest`: dataclass,`kind` ∈ {none, one_file, two_files, three_files, one_dir, two_dirs, three_dirs, mixed};`paths: list[str]`
+- `LaunchError`: dataclass,`message: str`(面向用户的完整中文文案,按规格第 2 节矩阵)
+- main():`req = parse_launch_args(sys.argv[1:], os.path.isfile, os.path.isdir, os.path.exists)`;LaunchError → `QMessageBox.critical(None, "TwinScope", msg)` 后进首页;按 kind 路由到既有创建入口(one_file → TEXT_COMPARE (file, blank) 立即建会话;two_files → 文件比较立即比较;one_dir → FolderSetupDialog 预填左;two_dirs → 文件夹会话立即比较;three_files → critical「三方文件对比将在后续版本提供」进首页;three_dirs → critical「文件夹暂仅支持两方对比」进首页;none → 现状)
+
+**行为矩阵(每项须有测试):**
+1. 纯函数:0/1 文件/2 文件/3 文件/1 文件夹/2 文件夹/3 文件夹/混合/路径不存在 → kind 与 message 逐一断言(isfile/isdir/exists 注入 fake)
+2. 2 个同路径文件(如 a a)→ 允许(kind=two_files,不去重——与手动选同文件比较一致)
+3. 路由:one_file → TEXT_COMPARE 会话,左 source=(file, a),右 source=(blank)可编辑;two_files → TEXT 会话双路径;one_dir → setup 预填左;two_dirs → 文件夹会话两根正确
+4. LaunchError → 无会话创建 + QMessageBox(测试 monkeypatch critical 捕获文案)
+5. three_files/three_dirs → critical 文案正确、无会话
+6. 打包入口:packaging/launch.py 透传 sys.argv(检查 main 签名兼容,无需改动则报告确认)
+
+**步骤(TDD,红→绿;建议 2 个 commit):**
+1. `tests/app/test_launch_args.py` 全矩阵红 → `app/launch_args.py` 绿(纯函数,零 Qt)
+2. `tests/gui/test_launch_routing.py` 红 → main/main_window 路由绿;手工冒烟:`python -m twinscope.gui.main a.txt b.txt`(tmp 文件)与错误组合
+
+**约束:**
+- `.venv/Scripts/python.exe -m pytest`;offscreen;ruff clean 触碰文件
+- core 零 Qt 纪律延伸到 app/launch_args.py(纯标准库);launch_args 不 import Qt
+- main() 现有启动恢复/主题应用逻辑顺序不变(参数路由在其后)
+- 现实代码与 brief 冲突 → 以现实为准+申报
+
+**报告:** `.superpowers/sdd/task-10b-report.md`(矩阵→测试映射表/RED→GREEN/偏离/冒烟)
+
+---
+
+### Task 10C: 三方文件对比视图(10B 落地后派发,brief 届时按现实细化)
+
+依据规格第 3 节纲要:core/diff/triple.py(base 锚定三栏映射)+ gui 三栏自绘视图(同步滚动/染色/导航)+ SessionKind.TRIPLE + main 3 文件参数接通 + 新建菜单「三方文件比较」。**本任务 brief 在 10B 审查通过后由编排者细化生成。**
