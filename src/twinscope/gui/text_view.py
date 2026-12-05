@@ -31,6 +31,9 @@ class DisplayOptions(NamedTuple):
     tab_w: int = 4
 
 
+_WRAP_CHUNK = 200  # wrap 像素前缀续延块大小(逻辑行):首屏只折 ~一块,滚动按需续延
+
+
 def expand_map(
     text: str, tab_w: int, show_ws: bool, eol_mark: str = ""
 ) -> tuple[str, list[int]]:
@@ -126,10 +129,14 @@ class DiffTextView(QAbstractScrollArea):
         # 显示控制(Task 6):默认全关 = 旧行为;布局缓存按需懒建
         self._display = DisplayOptions()
         self._lay_cache: dict[int, tuple[str, list[int] | None, list[int]]] = {}
-        self._px_prefix: list[int] | None = None  # 可见项像素前缀和(wrap 域)
+        # 可见项像素前缀和(wrap 域;终审 I2 增量懒建):_px_prefix[i] = 前 i 项总高,
+        # 仅折算到需要处为止,_px_n = 已折算项数 —— 20k 行文档首屏/resize 不再整篇折行
+        self._px_prefix: list[int] = [0]
+        self._px_n = 0
         self._lay_width = -1  # 上次布局用的视口宽(变化即失效)
         self.verticalScrollBar().setSingleStep(1)
         self.verticalScrollBar().setPageStep(10)
+        self.verticalScrollBar().valueChanged.connect(self._on_vscroll)  # 终审 I2:滚动续延
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
     # ---- 数据与外观 ----
@@ -214,7 +221,12 @@ class DiffTextView(QAbstractScrollArea):
     def _invalidate_layout(self) -> None:
         """行布局缓存与可见项像素前缀全部失效(结果/字体/显示/宽度变化)。"""
         self._lay_cache.clear()
-        self._px_prefix = None
+        self._reset_prefix()
+
+    def _reset_prefix(self) -> None:
+        """像素前缀归零(前缀/布局域变化;_lay_cache 是否一并失效由调用方定夺)。"""
+        self._px_prefix = [0]
+        self._px_n = 0
 
     def _check_width(self) -> None:
         """视口宽变化 → 折行数全失效(含滚动条隐现引起的间接变化)。"""
@@ -273,17 +285,49 @@ class DiffTextView(QAbstractScrollArea):
             return 1  # 折叠条恒 1 视觉行(wrap 叠加申报点)
         return self._height_of(item)
 
-    def _ensure_prefix(self, items: Sequence[int | FoldSeg]) -> list[int]:
-        """可见项像素前缀和:prefix[i] = 前 i 项总高(懒建,投影/布局变化即失效)。"""
+    def _ensure_prefix(
+        self, items: Sequence[int | FoldSeg], upto_px: int | None = None,
+        upto_index: int | None = None,
+    ) -> list[int]:
+        """可见项像素前缀和(终审 I2 增量懒建):prefix[i] = 前 i 项总高。
+
+        已折算部分存于 _px_prefix/_px_n,失效(结果/字体/显示/宽度/投影变化)
+        即归零重建。调用方给 ``upto_px``(像素需求;内部追加半屏余量)或
+        ``upto_index``(索引需求)时按需续延,每块 ≤ _WRAP_CHUNK 行 —— 首屏/
+        resize/逐屏滚动只折算视口附近,总开销随视口与滚动位有界(20k 行 ×
+        长行首屏 ~27s → 毫秒级);两者都不给 = 全量折算(旧语义,小文档单测)。
+        每项高度 ≥ 1*lh,故像素需求必然在 ≤ 全文档折算内收敛。
+        """
         self._check_width()
-        if self._px_prefix is not None and len(self._px_prefix) == len(items) + 1:
-            return self._px_prefix
-        pre = [0]
+        pre = self._px_prefix
+        n = len(items)
+        k = self._px_n
         lh = self._lh
-        for i in range(len(items)):
-            pre.append(pre[-1] + self._item_height(i, items) * lh)
-        self._px_prefix = pre
+        need_px: int | None = None
+        if upto_px is not None:
+            margin = self.visible_rows() * lh // 2
+            need_px = int(upto_px) + margin
+        need_n: int | None = None if upto_index is None else max(0, min(int(upto_index), n))
+        while k < n:
+            # 续延条件:无任何需求(旧全量语义)/ 索引需求未满 / 像素需求未覆盖
+            cont = (need_n is None and need_px is None) \
+                or (need_n is not None and k < need_n) \
+                or (need_px is not None and pre[k] <= need_px)
+            if not cont:
+                break
+            end = min(k + _WRAP_CHUNK, n)
+            if need_px is None and need_n is not None:
+                end = min(end, need_n)  # 纯索引需求:精确算到需求为止
+            for i in range(k, end):
+                pre.append(pre[-1] + self._item_height(i, items) * lh)
+            k = end
+        self._px_n = k
         return pre
+
+    def _on_vscroll(self, _value: int) -> None:
+        """wrap 滚动续延(终审 I2):前缀折算到新视口,估计上限随之修正(只增到精确)。"""
+        if self._display.wrap:
+            self._relayout_scroll()
 
     def _item_at_px(self, px: int, pre: list[int], n: int) -> int:
         """像素 → 可见项索引(前缀和二分,夹取到 [0, n))。"""
@@ -300,8 +344,9 @@ class DiffTextView(QAbstractScrollArea):
             n = len(self._visible_seq())
             if n == 0:
                 return 0
-            pre = self._ensure_prefix(self._visible_seq())
-            return self._item_at_px(self.verticalScrollBar().value(), pre, n)
+            val = self.verticalScrollBar().value()
+            pre = self._ensure_prefix(self._visible_seq(), upto_px=val)  # 终审 I2:按需续延
+            return self._item_at_px(val, pre, n)
         return self.verticalScrollBar().value()
 
     @property
@@ -321,24 +366,34 @@ class DiffTextView(QAbstractScrollArea):
         """
         self._visible_provider = fn
         self._sel = None  # 可见域选区随投影失效
-        self._px_prefix = None  # 投影变了 → 像素前缀失效(行高缓存仍有效)
+        self._reset_prefix()  # 投影变了 → 像素前缀失效(行高缓存仍有效)
         self._relayout_scroll()
         self.viewport().update()
 
     def refresh_projection(self) -> None:
         """投影内容变化(折叠/展开/重算)后:重排滚动范围并重绘(保持滚动位)。"""
         self._sel = None  # 选区存于可见项域,投影收缩/前移后旧索引指向别的行 → 失效
-        self._px_prefix = None  # 投影变了 → 像素前缀失效(行高缓存仍有效)
+        self._reset_prefix()  # 投影变了 → 像素前缀失效(行高缓存仍有效)
         self._relayout_scroll()
         self.viewport().update()
 
     def _relayout_scroll(self) -> None:
         sb = self.verticalScrollBar()
         if self._display.wrap:
-            # 变高行:滚动条改像素域(0..总视觉高-视口高);水平条禁用(已换行)
-            pre = self._ensure_prefix(self._visible_seq())
+            # 变高行:滚动条改像素域(0..总视觉高-视口高);水平条禁用(已换行)。
+            # 终审 I2:只把前缀折算到当前视口为止;未折算尾部按已折算平均行高估入
+            # 上限(两段式:先估计后校正 —— 平均高收敛快,滚到底/End 一次即精确,
+            # 下界 lh 估计会让上限随折算不断后退,End 永追不到底,弃用)。
+            items = self._visible_seq()
             vh = max(1, self.viewport().height())
-            sb.setRange(0, max(0, pre[-1] - vh))
+            pre = self._ensure_prefix(items, upto_px=sb.value() + vh)
+            k = self._px_n
+            total_px = pre[k]
+            if 0 < k < len(items):
+                total_px += int((len(items) - k) * pre[k] / k)
+            elif k == 0:
+                total_px += len(items) * self._lh
+            sb.setRange(0, max(0, total_px - vh))
             sb.setSingleStep(self._lh)
             sb.setPageStep(vh)
             self.horizontalScrollBar().setRange(0, 0)
@@ -408,7 +463,8 @@ class DiffTextView(QAbstractScrollArea):
         sb = self.verticalScrollBar()
         vi = self.row_to_visible_index(row)
         if self._display.wrap:
-            pre = self._ensure_prefix(self._visible_seq())
+            # 终审 I2:索引需求按需续延(顺序补齐到该行为止,不整篇展开)
+            pre = self._ensure_prefix(self._visible_seq(), upto_index=vi + 1)
             target = pre[vi] if vi < len(pre) else (pre[-1] if pre else 0)
         else:
             target = vi
@@ -418,7 +474,7 @@ class DiffTextView(QAbstractScrollArea):
         sb = self.verticalScrollBar()
         vi = self.row_to_visible_index(row)
         if self._display.wrap:
-            pre = self._ensure_prefix(self._visible_seq())
+            pre = self._ensure_prefix(self._visible_seq(), upto_index=vi + 1)
             base = pre[vi] if vi < len(pre) else (pre[-1] if pre else 0)
             off = base - self.visible_rows() * self._lh // 3
         else:
@@ -454,8 +510,9 @@ class DiffTextView(QAbstractScrollArea):
         if n == 0:
             return 0
         if self._display.wrap:
-            pre = self._ensure_prefix(self._visible_seq())
-            return self._item_at_px(self.verticalScrollBar().value() + y, pre, n)
+            val = self.verticalScrollBar().value() + y
+            pre = self._ensure_prefix(self._visible_seq(), upto_px=val)  # 终审 I2:按需续延
+            return self._item_at_px(val, pre, n)
         sb = self.verticalScrollBar()
         return max(0, min(sb.value() + y // self._lh, n - 1))
 
@@ -631,9 +688,10 @@ class DiffTextView(QAbstractScrollArea):
         重画,QPainter 视口裁剪掉越界部分;折叠条仍只画 1 视觉行。
         """
         self._check_width()
-        pre = self._ensure_prefix(items)
         sb = self.verticalScrollBar().value()
         vh = self.viewport().height()
+        # 终审 I2:前缀只折算到本屏为止(半屏余量由 _ensure_prefix 内加),不整篇展开
+        pre = self._ensure_prefix(items, upto_px=sb + vh)
         width = self.viewport().width()
         vi = self._item_at_px(sb, pre, n)
         y = pre[vi] - sb

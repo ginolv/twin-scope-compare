@@ -7,6 +7,8 @@
 - 显示变换仅在 show_ws 或 wrap 开启时走展开路径;双关时与旧路径逐字节一致
   (Task 5 恒等快速路径不回归:_visible_seq() 恒为 range)。
 """
+import time
+
 import pytest
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QTextOption
 from PySide6.QtWidgets import QPlainTextEdit
@@ -338,3 +340,75 @@ def test_option_defaults_snapshot_has_display_keys():
     assert OPTION_DEFAULTS["appearance/show_whitespace"] is False
     assert OPTION_DEFAULTS["appearance/wrap"] is False
     assert OPTION_DEFAULTS["appearance/tab_width"] == 4
+
+
+# ---- 终审 I2:wrap 增量布局 —— 首屏/resize 只折算视口附近,随滚动按需续延 ----
+
+
+def _wide_20k_result(n_rows: int = 20000) -> TextDiffResult:
+    line = "x" * 200 + "\n"
+    lines = [line] * n_rows
+    mapping = [RowMapping(i, i, -1) for i in range(len(lines))]
+    return TextDiffResult(lines, lines, [], mapping, True, len(lines), 0)
+
+
+def test_wrap_incremental_layout_first_paint_bounded(qapp):
+    """终审 I2:wrap 首屏只折算视口附近(20000 行长行不再整篇 eager 折行)。"""
+    v = _view(1000, 600)
+    res = _wide_20k_result()
+    v.set_result(res)
+    v.set_display(False, True, 4)
+    assert v._px_n < 1000, f"首屏折算行数应有界(实测 {v._px_n}/20000)"
+    assert len(v._lay_cache) == v._px_n, "折行缓存与前缀同界"
+    t0 = time.perf_counter()
+    v.grab()  # 首次绘制
+    dt = time.perf_counter() - t0
+    assert v._px_n < 1000, "首绘后仍应有界(不随绘制整篇展开)"
+    assert dt < 2.0, f"20k 行 wrap 首绘应毫秒级(实测 {dt:.2f}s;修复前 ~27s)"
+
+
+def test_wrap_incremental_layout_extends_on_scroll(qapp):
+    """滚动进未折算区 → 前缀按需续延;滚到底 → 全量折算且上限收敛为精确值。
+
+    文档用 2000 行(缩放不变量:续延/收敛逻辑与行数无关;20k 级首绘开销
+    由 first_paint_bounded 的计时断言单独覆盖)。
+    """
+    v = _view(1000, 600)
+    res = _wide_20k_result(2000)
+    v.set_result(res)
+    v.set_display(False, True, 4)
+    v.grab()
+    n0 = v._px_n
+    sb = v.verticalScrollBar()
+    sb.setValue(sb.maximum() // 2)
+    v.grab()
+    n1 = v._px_n
+    assert n0 < n1 < res.total_rows, f"滚动向未折算区 → 前缀续延且不整篇展开({n0}→{n1})"
+    sb.setValue(sb.maximum())  # 滚到底
+    qapp.processEvents()
+    v.grab()
+    assert v._px_n == res.total_rows, "到底后全量折算(平均高估计上限一次收敛为精确值)"
+
+
+def test_wrap_resize_relayouts_only_viewport(qapp):
+    """终审 I2:resize 只重折视口附近(修复前每次 resize 整篇重建 ~27s)。"""
+    v = _view(1000, 600)
+    res = _wide_20k_result()
+    v.set_result(res)
+    v.set_display(False, True, 4)
+    v.grab()
+    v.resize(1200, 800)
+    qapp.processEvents()
+    v.grab()
+    assert v._px_n < 1000, f"resize 后折算行数应有界(实测 {v._px_n}/20000)"
+
+
+def test_wrap_scroll_to_row_beyond_computed_extent(qapp):
+    """索引需求按需续延:跳转远端行仍精确定位(前缀顺序补齐到该行为止)。"""
+    v = _view(600, 200)
+    v.set_result(_identity_result(["r"] * 500))
+    v.set_display(False, True, 4)
+    v.scroll_to_row(400)
+    qapp.processEvents()
+    assert v.first_row == 400, "远端跳转精确定位"
+    assert v._px_n >= 401, "前缀至少补齐到目标行(滚动条续延可超出视口覆盖)"
