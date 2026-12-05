@@ -38,7 +38,8 @@ class HomeWidget(QWidget):
             b = QPushButton(name)
             b.setToolTip(desc)
             b.setMinimumSize(240, 140)
-            b.setStyleSheet("text-align:center; font-size:12pt;")
+            # 仅布局性样式,不写 font-size:字号由 set_font 广播(QFont)统一控制(选项对话框)
+            b.setStyleSheet("text-align:center;")
             b.clicked.connect(lambda _=False, k=key: self.cardClicked.emit(k))
             self._cards[key] = b
             setattr(self, f"btn_{key}_card", b)

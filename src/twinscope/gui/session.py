@@ -181,8 +181,9 @@ class TextSession(SessionView):
         if not os.path.isfile(path):
             return "hint-folder-only"
         src = ("file", path)
-        l_src, r_src, opt = self.params
-        self.params = (src if side == "left" else l_src, src if side == "right" else r_src, opt)
+        l_src, r_src, opt, rules = self.params
+        self.params = (src if side == "left" else l_src,
+                       src if side == "right" else r_src, opt, rules)
         if self._drop_handler is not None:
             self._drop_handler(side, src)
         return "ok-text"

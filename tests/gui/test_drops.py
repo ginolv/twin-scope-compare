@@ -86,7 +86,7 @@ def test_text_session_handle_drop(qapp, tmp_path):
     old.write_text("o\n")
     new.write_text("n\n")
     s = TextSession(view_colors("light"))
-    s.params = (("file", str(old)), ("file", str(old)), None)
+    s.params = (("file", str(old)), ("file", str(old)), None, None)  # Task 10 起 params 含规则
     s.set_drop_handler(lambda side, src: None)  # 主窗口接线钩子(重载由主窗口执行)
     assert s.handle_drop(str(new), "right") == "ok-text"
     assert s.params[1] == ("file", str(new))

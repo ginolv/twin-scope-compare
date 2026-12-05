@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import sys
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QApplication,
@@ -20,12 +20,13 @@ from ..app.orchestrator import Worker
 from ..app.scratch import new_scratch_pair
 from ..core.diff.engine import compare
 from ..core.image import AlignMode, diff_images
-from ..core.rules.ruleset import BUILT_IN
+from ..core.rules.ruleset import BUILT_IN, RuleSet
 from ..core.scan.scanner import FolderScanner
-from ..core.types import CompareOptions, DiffOptions
+from ..core.types import CompareMode, CompareOptions, DiffOptions
 from .blank_text_view import BlankTextView
 from .home import HomeWidget
 from .image_view import ImageSessionView
+from .options_dialog import OPTION_DEFAULTS, OptionsDialog
 from .session import FolderSession, SessionKind, SessionView, TextSession
 from .setup_dialogs import FolderSetupDialog, TextSetupDialog
 from .theme import THEMES, apply_theme, view_colors
@@ -53,6 +54,30 @@ def push_recent(kind: str, path: str) -> None:
     items = [p for p in load_recents(kind) if p != path]
     items.insert(0, path)
     _settings().setValue(f"recents/{kind}", items[:10])
+
+
+_TOOLBAR_STYLE_FLAG = {
+    "icon": Qt.ToolButtonStyle.ToolButtonIconOnly,
+    "icon_text": Qt.ToolButtonStyle.ToolButtonTextBesideIcon,
+    "text": Qt.ToolButtonStyle.ToolButtonTextOnly,
+}
+
+
+def load_options() -> dict:
+    """读选项(QSettings,带默认值兜底与类型还原;PySide6 6.12 跨实例可能回读字符串)。"""
+    s = _settings()
+    out = dict(OPTION_DEFAULTS)
+    for key, default in OPTION_DEFAULTS.items():
+        v = s.value(key, default)
+        if isinstance(default, bool):  # bool 先于 int 判断(bool 是 int 子类)
+            out[key] = v in (True, "true", "True", 1)
+        elif isinstance(default, int):
+            out[key] = int(v)
+        elif isinstance(default, float):
+            out[key] = float(v)
+        else:
+            out[key] = str(v)
+    return out
 
 
 class MainWindow(QMainWindow):
@@ -91,6 +116,7 @@ class MainWindow(QMainWindow):
         self._build_toolbar()
         self.statusBar().showMessage("就绪")
         self._set_theme(self._theme, save=False)
+        self._apply_options(load_options())  # 启动即套用持久化外观(工具栏样式/字体)
         self._update_action_context()
         self._install_shortcuts()
 
@@ -225,6 +251,10 @@ class MainWindow(QMainWindow):
         act_ni = QAction("图片比较", self)
         act_ni.triggered.connect(lambda: self._on_card("image"))
         m_new.addAction(act_ni)
+        m_file.addSeparator()
+        act_opts = QAction("选项…", self)
+        act_opts.triggered.connect(self._open_options)
+        m_file.addAction(act_opts)
         act_quit = QAction("退出", self)
         act_quit.triggered.connect(self.close)
         m_file.addAction(act_quit)
@@ -238,6 +268,14 @@ class MainWindow(QMainWindow):
             act.triggered.connect(lambda _=False, n=name: self._set_theme(n))
             self._theme_actions[name] = act
             m_theme.addAction(act)
+        m_tb = m_view.addMenu("工具栏样式")
+        self._toolbar_style_actions: dict[str, QAction] = {}
+        for key, label in (("icon", "仅图标"), ("icon_text", "图标+文字"), ("text", "仅文字")):
+            act = QAction(label, self)
+            act.setCheckable(True)
+            act.triggered.connect(lambda _=False, k=key: self._set_toolbar_style(k))
+            self._toolbar_style_actions[key] = act
+            m_tb.addAction(act)
 
         act_reload_view = QAction("重新加载", self)
         act_reload_view.triggered.connect(lambda: self._reload_current("both"))
@@ -284,6 +322,7 @@ class MainWindow(QMainWindow):
         self.act_reload = QAction("重新加载", self)
         self.act_reload.triggered.connect(lambda: self._reload_current("both"))
         tb.addAction(self.act_reload)
+        self._toolbar = tb
 
     def _run_current_compare(self) -> None:
         cur = self._current_session()
@@ -315,6 +354,44 @@ class MainWindow(QMainWindow):
             act.setChecked(n == name)
         if save:
             _settings().setValue("theme", name)
+
+    # ---- 选项(FR-14-07 一期子集):即时预览、OK 持久化、取消回滚 ----
+    def _apply_toolbar_style(self, style: str) -> None:
+        self._toolbar.setToolButtonStyle(
+            _TOOLBAR_STYLE_FLAG.get(style, Qt.ToolButtonStyle.ToolButtonIconOnly)
+        )
+        for k, act in getattr(self, "_toolbar_style_actions", {}).items():
+            act.setChecked(k == style)
+
+    def _set_toolbar_style(self, style: str) -> None:
+        """视图菜单快捷切换:即时生效并持久化(对话框之外的快速入口)。"""
+        self._apply_toolbar_style(style)
+        _settings().setValue("appearance/toolbar_style", style)
+
+    def _apply_options(self, opts: dict, save: bool = False) -> None:
+        if "appearance/theme" in opts:
+            self._set_theme(str(opts["appearance/theme"]), save=save)
+        self._apply_toolbar_style(str(opts.get("appearance/toolbar_style", "icon")))
+        self._broadcast_font(str(opts.get("appearance/mono_font", "Consolas")),
+                             int(opts.get("appearance/font_size", 10)))
+        if save:
+            s = _settings()
+            for key in OPTION_DEFAULTS:
+                s.setValue(key, opts.get(key, OPTION_DEFAULTS[key]))
+            if "appearance/theme" in opts:
+                s.setValue("theme", str(opts["appearance/theme"]))
+
+    def _broadcast_font(self, family: str, size: int) -> None:
+        self.home.set_font(family, size)
+        for s in self._sessions:
+            s.set_font(family, size)
+
+    def _open_options(self) -> None:
+        opts = load_options()
+        opts["appearance/theme"] = self._theme  # 对话框内扩展键;预览/回滚均含主题
+        dlg = OptionsDialog(opts, on_preview=self._apply_options, parent=self)
+        # OK→accepted(save=True 持久化),取消/Esc→rejected(按构造快照回滚)
+        dlg.exec()
 
     # ---- 比较编排(会话化;保留代数守卫与僵尸回收) ----
     def _worker_cleanup(self) -> None:
@@ -359,7 +436,12 @@ class MainWindow(QMainWindow):
         push_recent("folder", l)
         push_recent("folder", r)
         scanner = FolderScanner()
-        opt = CompareOptions()
+        defaults = load_options()  # 新会话取选项对话框的默认模式/容差(FR-14-07)
+        opt = CompareOptions(
+            mode=(CompareMode.CONTENT
+                  if defaults["folder/default_mode"] == "content" else CompareMode.BINARY),
+            tolerance_sec=float(defaults["folder/tolerance_sec"]),
+        )
         rules = BUILT_IN["default"]
         worker = Worker(
             lambda token, progress: scanner.compare(l, r, opt, rules, token, progress)
@@ -406,9 +488,15 @@ class MainWindow(QMainWindow):
         opt = self._big_file_confirm(l_src, r_src)
         if opt is None:
             return
+        defaults = load_options()  # 新会话取选项对话框的默认忽略规则(FR-14-07)
+        rules = RuleSet(
+            rule_id="session-default",
+            ignore_whitespace=bool(defaults["text/ignore_whitespace"]),
+            ignore_case=bool(defaults["text/ignore_case"]),
+        )
         session = TextSession(self._colors, kind=kind,
                               title=title_hint or self._title_for(kind, "文本比较" if kind is SessionKind.TEXT else "文件对比"))
-        session.params = (l_src, r_src, opt)
+        session.params = (l_src, r_src, opt, rules)
         self._add_session(session)
         session.rerunRequested.emit()
 
@@ -434,14 +522,14 @@ class MainWindow(QMainWindow):
         return opt
 
     def _run_text_session(self, session: TextSession) -> None:
-        l_src, r_src, opt = session.params
+        l_src, r_src, opt, rules = session.params
         self._worker_cleanup()
         self._generation += 1
         gen = self._generation
         for src in (l_src, r_src):
             if src[0] == "file":
                 push_recent("text", src[1])
-        worker = Worker(lambda token, progress: self._text_task(l_src, r_src, opt, token))
+        worker = Worker(lambda token, progress: self._text_task(l_src, r_src, opt, rules, token))
         worker.progressed.connect(lambda d, t, m: self.statusBar().showMessage(m))
         worker.done.connect(lambda res, g=gen, s=session: self._text_done(res, g, s))
         worker.failed.connect(lambda m, g=gen, s=session: self._text_failed(m, g, s))
@@ -451,10 +539,10 @@ class MainWindow(QMainWindow):
         worker.start()
 
     @staticmethod
-    def _text_task(l_src: tuple, r_src: tuple, opt: DiffOptions, token) -> object:
+    def _text_task(l_src: tuple, r_src: tuple, opt: DiffOptions, rules, token) -> object:
         lt = load_text_side(l_src[1], opt, token) if l_src[0] == "file" else (l_src[1] or "", "clipboard")
         rt = load_text_side(r_src[1], opt, token) if r_src[0] == "file" else (r_src[1] or "", "clipboard")
-        return compare(lt[0], rt[0], BUILT_IN["default"], opt, token)
+        return compare(lt[0], rt[0], rules, opt, token)
 
     def _text_done(self, result, gen: int, session: TextSession) -> None:
         if gen != self._generation or session not in self._sessions:
@@ -584,7 +672,7 @@ class MainWindow(QMainWindow):
         # 文本类会话:按参数重读指定侧(剪贴板侧重取当前剪贴板)
         if not isinstance(cur, TextSession) or cur.params is None:
             return
-        l_src, r_src, opt = cur.params
+        l_src, r_src, opt, rules = cur.params
         if side == "left":
             l_src = self._reread_source(l_src)
         elif side == "right":
@@ -592,7 +680,7 @@ class MainWindow(QMainWindow):
         else:
             l_src = self._reread_source(l_src)
             r_src = self._reread_source(r_src)
-        cur.params = (l_src, r_src, opt)
+        cur.params = (l_src, r_src, opt, rules)
         cur.rerunRequested.emit()
 
     @staticmethod
@@ -627,6 +715,10 @@ def main() -> int:
     app.setApplicationName(APP)
     apply_theme(app, str(QSettings(ORG, APP).value("theme", "system") or "system"))
     w = MainWindow()
+    if load_options()["startup/restore_last"]:  # FR-14-07:启动恢复最近一次文件夹比较
+        rec = load_recents("folder")
+        if len(rec) >= 2:
+            w._create_folder_session(rec[1], rec[0])  # rec[0]=右根(后压栈),rec[1]=左根
     w.show()
     return app.exec()
 
