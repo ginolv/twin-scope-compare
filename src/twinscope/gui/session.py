@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
 from ..app.loader import load_text_side
 from ..app.scratch import cleanup_scratch
-from ..core.types import DiffOptions
+from ..core.types import CompareOptions, DiffOptions
 from .folder_view import FolderView
 from .text_view import TextCompareView
 from .theme import ViewColors
@@ -108,6 +108,9 @@ class FolderSession(SessionView):
         # 重扫参数(Task 2 主窗口填充)
         self.left_root = ""
         self.right_root = ""
+        # 创建时(首扫)钉住的比较选项(_start_folder_scan 填充);F5 重扫沿用,
+        # 不随选项对话框默认值漂移(同 TextCompareSession.opt/TripleSession.opt 语义)
+        self.opt: CompareOptions | None = None
         # 拖放重设根目录 → 下次 rerun 前需主窗口确认(Task 9)
         self._confirm_rescan = False
         # 拖放已替换的 (side, 旧根):拒绝确认时回滚用;接受后清除

@@ -489,12 +489,16 @@ class MainWindow(QMainWindow):
         push_recent("folder", l)
         push_recent("folder", r)
         scanner = FolderScanner()
-        defaults = load_options()  # 新会话取选项对话框的默认模式/容差(FR-14-07)
-        opt = CompareOptions(
-            mode=(CompareMode.CONTENT
-                  if defaults["folder/default_mode"] == "content" else CompareMode.BINARY),
-            tolerance_sec=float(defaults["folder/tolerance_sec"]),
-        )
+        if session.opt is None:
+            # 新会话首扫:取选项对话框的默认模式/容差并钉住(FR-14-07);
+            # 之后 F5 重扫沿用创建时选项,不随默认值漂移(同文本会话 opt 语义)
+            defaults = load_options()
+            session.opt = CompareOptions(
+                mode=(CompareMode.CONTENT
+                      if defaults["folder/default_mode"] == "content" else CompareMode.BINARY),
+                tolerance_sec=float(defaults["folder/tolerance_sec"]),
+            )
+        opt = session.opt
         rules = BUILT_IN["default"]
         worker = Worker(
             lambda token, progress: scanner.compare(l, r, opt, rules, token, progress)

@@ -146,6 +146,50 @@ def test_new_folder_session_uses_option_defaults(qapp, tmp_path, monkeypatch):
     assert captured["opt"].tolerance_sec == 5.0
 
 
+def test_folder_rescan_keeps_creation_options(qapp, tmp_path, monkeypatch):
+    """既有会话 F5 重扫沿用创建时的比较选项;改选项默认值只影响之后新建的会话。
+
+    回归场景:CONTENT 模式扫描大目录 → 用户把「默认比较模式」改为 binary →
+    F5 重扫不得静默按 binary(大小+64KiB 哈希)重判而误报「相同」。
+    """
+    from twinscope.core.types import CompareMode
+
+    _fresh_settings(tmp_path, monkeypatch)
+    mw._settings().setValue("folder/default_mode", "content")
+    mw._settings().setValue("folder/tolerance_sec", 5.0)
+    captured = []
+    real_compare = mw.FolderScanner.compare
+
+    def spy(self, l, r, opt, rules, token, progress):
+        captured.append(opt)
+        return real_compare(self, l, r, opt, rules, token, progress)
+
+    monkeypatch.setattr(mw.FolderScanner, "compare", spy)
+    l = tmp_path / "l"
+    r = tmp_path / "r"
+    l.mkdir()
+    r.mkdir()
+    w = mw.MainWindow()
+    w._create_folder_session(str(l), str(r))
+    _wait_until(lambda: len(captured) >= 1, qapp)
+    assert captured[0].mode is CompareMode.CONTENT  # 首扫取当时的默认值
+
+    # 用户改选项默认值(content → binary)→ 既有会话 F5 重扫不得静默漂移
+    mw._settings().setValue("folder/default_mode", "binary")
+    mw._settings().setValue("folder/tolerance_sec", 9.0)
+    w._sessions[0].reload("both")  # F5 路径:reload → rerunRequested → _start_folder_scan
+    _wait_until(lambda: len(captured) >= 2, qapp)
+    assert captured[1].mode is CompareMode.CONTENT  # 沿用创建时钉住的选项
+    assert captured[1].tolerance_sec == 5.0
+    assert captured[1] is w._sessions[0].opt  # 会话持有创建时的选项对象
+
+    # 新会话按改后的默认值创建(预期语义:默认值只影响新会话)
+    w._create_folder_session(str(l), str(r))
+    _wait_until(lambda: len(captured) >= 3, qapp)
+    assert captured[2].mode is CompareMode.BINARY
+    assert captured[2].tolerance_sec == 9.0
+
+
 def test_broadcast_font_updates_home_and_sessions(qapp, tmp_path):
     w = mw.MainWindow()
     f = tmp_path / "a.txt"
