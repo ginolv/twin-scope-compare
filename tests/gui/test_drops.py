@@ -57,6 +57,26 @@ def test_folder_session_handle_drop(qapp, tmp_path):
     assert s.handle_drop(str(tmp_path / "file.txt"), "left") == "hint-folder-only"
 
 
+def test_folder_session_pending_root_and_cancel_guard(qapp, tmp_path):
+    l = tmp_path / "l"
+    r = tmp_path / "r"
+    other = tmp_path / "other"
+    for d in (l, r, other):
+        d.mkdir()
+    s = FolderSession(view_colors("light"))
+    s.left_root, s.right_root = str(l), str(r)
+    assert s.cancel_root_reset() == ""  # 无待回滚 → 安全 no-op
+    assert s.left_root == str(l) and s.right_root == str(r)
+    s.handle_drop(str(other), "right")
+    assert s._pending_root == ("right", str(r))  # 替换前捕获旧根,供拒绝时回滚
+    assert s.cancel_root_reset() == "已取消重设根目录"
+    assert s.right_root == str(r) and s._pending_root is None
+    s.handle_drop(str(other), "left")
+    assert s._pending_root == ("left", str(l))
+    assert s.cancel_root_reset() == "已取消重设根目录"
+    assert s.left_root == str(l) and s._pending_root is None
+
+
 def test_text_session_handle_drop(qapp, tmp_path):
     from twinscope.gui.session import TextSession
     from twinscope.gui.theme import view_colors
@@ -382,6 +402,7 @@ def test_folder_session_drop_confirms_then_rescans(qapp, tmp_path, monkeypatch):
     qapp.processEvents()
     s.dropEvent(_drop_ev(_url_mime([str(other)]), x=700))  # 右半区
     assert s.right_root == str(other)
+    assert s._pending_root is None  # 接受 → 重扫即启,待回滚已清除
     _wait_until(lambda: s.folder_view.model().rowCount() == 2, qapp)  # a.txt 仅左 / z.txt 仅右
     assert s.folder_view.model().result.right_root == str(other)
 
@@ -405,6 +426,35 @@ def test_folder_session_drop_declined_skips_rescan(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(w, "_start_folder_scan", lambda v: scans.append(v))
     s.dropEvent(_drop_ev(_url_mime([str(other)]), x=700))
     assert scans == []  # 拒绝确认 → 不重扫
+    assert s.right_root == str(r)  # 拒绝 → 根目录回滚为拖放前(否则下次 F5 静默重扫新根)
+    assert s._pending_root is None
+    assert w.statusBar().currentMessage() == "已取消重设根目录"
+
+
+def test_f5_after_decline_rescans_original_root(qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    l = tmp_path / "l"
+    r = tmp_path / "r"
+    other = tmp_path / "other"
+    for d in (l, r, other):
+        d.mkdir()
+    w = mw.MainWindow()
+    w._create_folder_session(str(l), str(r))
+    s = w._sessions[0]
+    _wait_until(lambda: s.folder_view.model().rowCount() == 0, qapp)
+    asked = []
+    monkeypatch.setattr(
+        mw.QMessageBox, "question",
+        lambda *a, **k: asked.append(1) or QMessageBox.StandardButton.No,
+    )
+    s.dropEvent(_drop_ev(_url_mime([str(other)]), x=700))
+    assert s.right_root == str(r)
+    scans = []
+    monkeypatch.setattr(w, "_start_folder_scan", lambda v: scans.append(v))
+    w._reload_current("both")  # F5
+    assert scans == [s]  # 拒绝后 F5 重扫原始根
+    assert asked == [1]  # 仅拖放时问过一次;F5 不再弹确认
 
 
 def test_folder_session_drop_file_unsupported(qapp, tmp_path):

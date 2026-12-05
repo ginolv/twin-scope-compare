@@ -548,7 +548,11 @@ class MainWindow(QMainWindow):
                 ans = QMessageBox.question(self, "重新扫描", "根目录已更改,重新扫描?")
                 view._confirm_rescan = False
                 if ans != QMessageBox.StandardButton.Yes:
+                    msg = view.cancel_root_reset()  # 拒绝 → 回滚根目录,杜绝后续静默重扫新根
+                    if msg:
+                        self.statusBar().showMessage(msg)
                     return
+            view._pending_root = None  # 重扫即启:清除待回滚,防后续事件误恢复旧根
             self._start_folder_scan(view)
         elif isinstance(view, TextSession) and view.params is not None:
             self._run_text_session(view)

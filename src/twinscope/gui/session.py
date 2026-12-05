@@ -62,6 +62,9 @@ class FolderSession(SessionView):
         self.right_root = ""
         # 拖放重设根目录 → 下次 rerun 前需主窗口确认(Task 9)
         self._confirm_rescan = False
+        # 拖放已替换的 (side, 旧根):拒绝确认时回滚用;接受后清除
+        self._pending_root: tuple[str, str] | None = None
+        self._drop_cancelled = False
         self.setAcceptDrops(True)
         self.folder_view.open_text_compare.connect(self.openTextCompare)
 
@@ -86,13 +89,31 @@ class FolderSession(SessionView):
     def handle_drop(self, path: str, side: str) -> str:
         if not os.path.isdir(path):
             return "hint-folder-only"
+        old = self.left_root if side == "left" else self.right_root
+        self._pending_root = None  # 先丢弃陈旧待回滚,再记录本次替换
+        self._drop_cancelled = False
         if side == "left":
             self.left_root = path
         else:
             self.right_root = path
+        self._pending_root = (side, old)  # 拒绝确认时回滚用(cancel_root_reset)
         self._confirm_rescan = True  # 重设根目录 → 主窗口确认后重扫(确认在主窗口钩子)
         self.rerunRequested.emit()
         return "ok-folder"
+
+    def cancel_root_reset(self) -> str:
+        """拒绝确认 → 回滚拖放重设的根目录(无待回滚则安全 no-op);返回状态提示。"""
+        if self._pending_root is None:
+            return ""
+        side, old = self._pending_root
+        self._pending_root = None
+        self._confirm_rescan = False
+        if side == "left":
+            self.left_root = old
+        else:
+            self.right_root = old
+        self._drop_cancelled = True  # dropEvent 据此不再提示「正在重新扫描」
+        return "已取消重设根目录"
 
     def dragEnterEvent(self, ev) -> None:
         if ev.mimeData().hasUrls():
@@ -107,7 +128,9 @@ class FolderSession(SessionView):
             return
         result = self.handle_drop(paths[0], side_at_x(self.width(), ev.position().toPoint().x()))
         if result == "ok-folder":
-            self.statusMessage.emit("已重设根目录,正在重新扫描…")
+            if not self._drop_cancelled:
+                self.statusMessage.emit("已重设根目录,正在重新扫描…")
+            # 已取消:状态提示「已取消重设根目录」由主窗口拒绝分支经 cancel_root_reset 发出
         elif result == "hint-folder-only":
             self.statusMessage.emit("此处仅支持拖入文件夹")
         ev.acceptProposedAction()
