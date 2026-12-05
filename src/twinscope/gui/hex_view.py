@@ -14,7 +14,9 @@ _byte_columns 纯函数给出,绘制与短尾行空位补齐共用同一套数�
 
 reader 生命周期契约(§4):视图绝不 close 结果(close 归会话);会话 reload
 必须**先 close 旧结果再 set_result(新)**(必要时先 set_result(None) 清引用);
-结果被 close 后视图不得再持有——此后任何 mapping 访问抛 ValueError。
+结果被 close 后视图不得再持有——此后任何 mapping 访问抛 ValueError。close 后
+迟到的 paint/find/copy 访问经 _degrade_closed 统一降级(清引用 + result_closed
+信号),不向 Qt 事件循环抛错。
 """
 from __future__ import annotations
 
@@ -193,6 +195,10 @@ class HexGridView(QAbstractScrollArea):
         return 2 * _PAD + int((_OFFSET_CHARS + _GAP_OFF + self.hex_col_chars
                                + _GAP_ASC + _ASCII_CHARS) * self._cw)
 
+    def _x_off(self) -> int:
+        """水平滚动平移量(= hsb 值):三段内容段 x 坐标的统一左移,绘制消费点。"""
+        return self.horizontalScrollBar().value()
+
     def set_result(self, result) -> None:
         """持结果(不 close;会话先 close 旧结果再换新,见模块 docstring)。"""
         self._result = result
@@ -305,7 +311,11 @@ class HexGridView(QAbstractScrollArea):
         start = self.first_row + (1 if forward else -1)
         for k in range(n):
             row = (start + k if forward else start - k) % n
-            data = self._row_data(row)
+            try:
+                data = self._row_data(row)
+            except ValueError:
+                self._degrade_closed()  # close 竞态:同 paintEvent 降级,不炸槽
+                return None
             if not data:
                 continue
             idx = data.find(pattern)
@@ -347,9 +357,13 @@ class HexGridView(QAbstractScrollArea):
         if rng is None:
             row = self._cursor if self._cursor is not None else self.first_row
             rng = (row, row)
-        data = b"".join(
-            self._row_data(row) or b"" for row in range(rng[0], rng[1] + 1)
-        )
+        try:
+            data = b"".join(
+                self._row_data(row) or b"" for row in range(rng[0], rng[1] + 1)
+            )
+        except ValueError:
+            self._degrade_closed()  # close 竞态:同 paintEvent 降级,不炸槽
+            return ""
         text = format_c_array(data)
         QApplication.clipboard().setText(text)
         return text
@@ -389,6 +403,14 @@ class HexGridView(QAbstractScrollArea):
             self._sel = (self._sel[0], self._row_at_y(ev.position().toPoint().y()))
             self.viewport().update()
 
+    # ---- close 竞态降级(paint/find/copy 共用同一守卫路径) ----
+    def _degrade_closed(self) -> None:
+        """结果已被会话 close 后的竞态访问统一降级:清引用 + 上抛信号(状态文案
+        由 view 层连接发出)+ 重排;会话契约不变(先关旧再换新,见模块 docstring)。"""
+        self._result = None
+        self.result_closed.emit()
+        self._relayout()
+
     # ---- 绘制(只画视口行;mapping 惰性读块按需,spec §5.3 同型) ----
     def paintEvent(self, ev) -> None:
         p = QPainter(self.viewport())
@@ -403,12 +425,11 @@ class HexGridView(QAbstractScrollArea):
                     self._paint_row(p, row, (row - first) * self._lh)
             except ValueError:
                 # 结果已被会话 close(reload 竞态/延迟绘制事件):降级为空网格并
-                # 上抛信号,不在 Qt 事件循环里炸(契约仍归会话:先关旧再换新)。
-                self._result = None
-                self.result_closed.emit()
-                self._relayout()
-        # 垂直条隐现改变视口宽但无 widget resizeEvent → 绘制末自校正水平范围
-        # (DiffTextView 同手法)
+                # 上抛信号,不在 Qt 事件循环里炸(find/copy 竞态同走此路)。
+                self._degrade_closed()
+        # 垂直条隐现改变视口宽但无 widget resizeEvent → 绘制末自校正水平范围;
+        # 段 x 由 _paint_row 统一减 _x_off()(hsb 值)→ 拖动真实平移内容
+        # (DiffTextView 同手法:text_view 绘制同样减 hsb.value())
         need = max(0, self.total_width() - self.viewport().width())
         hsb = self.horizontalScrollBar()
         if need != hsb.maximum():
@@ -418,6 +439,7 @@ class HexGridView(QAbstractScrollArea):
     def _paint_row(self, p: QPainter, row: int, y: int) -> None:
         c = self._colors
         lh = self._lh
+        dx = self._x_off()  # 水平滚动:三段内容同一坐标系整体左移(hsb 消费点)
         m = self._result.mapping[row]
         sel = self.selection()
         if sel is not None and sel[0] <= row <= sel[1]:
@@ -427,12 +449,12 @@ class HexGridView(QAbstractScrollArea):
         if bg is not None:
             p.fillRect(0, y, self.viewport().width(), lh, QColor(bg))
         # 偏移列:gutter 底 + 8 位 hex(lineno 色)
-        p.fillRect(0, y, self._off_bg_w, lh, QColor(c.gutter_bg))
+        p.fillRect(-dx, y, self._off_bg_w, lh, QColor(c.gutter_bg))
         off = self._row_offset(row)
         if off is not None:
             p.setPen(QColor(c.lineno))
             p.drawText(
-                QRect(_PAD, y, int(_OFFSET_CHARS * self._cw), lh),
+                QRect(_PAD - dx, y, int(_OFFSET_CHARS * self._cw), lh),
                 int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
                 f"{off:08X}",
             )
@@ -445,27 +467,29 @@ class HexGridView(QAbstractScrollArea):
         # 跳转/查找标记:目标字节的 hex 对 + ASCII 字符底色(选区色)
         if self._mark is not None and self._mark[0] == row:
             mb = min(self._mark[1], len(data) - 1)
-            p.fillRect(int(self.hex_x + self._cols[mb] * px), y, int(2 * px), lh,
+            p.fillRect(int(self.hex_x - dx + self._cols[mb] * px), y, int(2 * px),
+                       lh, QColor(c.sel))
+            p.fillRect(int(self.ascii_x - dx + mb * px), y, int(px), lh,
                        QColor(c.sel))
-            p.fillRect(int(self.ascii_x + mb * px), y, int(px), lh, QColor(c.sel))
         # hex 列:整行先画,差异组叠画强调前景(语法高亮同手法)
         text = format_hex_row(data, self._group)
         p.setPen(QColor(c.fg))
-        p.drawText(QPoint(self.hex_x, asc), text)
+        p.drawText(QPoint(self.hex_x - dx, asc), text)
         if diff:
             p.setPen(QColor(self.diff_fg))
             for bi in sorted(diff):
                 s = self._cols[bi]
-                p.drawText(QPoint(int(self.hex_x + s * px), asc), text[s:s + 2])
+                p.drawText(QPoint(int(self.hex_x - dx + s * px), asc), text[s:s + 2])
         # ASCII 边栏
         atext = format_ascii(data)
         p.setPen(QColor(c.fg))
-        p.drawText(QPoint(self.ascii_x, asc), atext)
+        p.drawText(QPoint(self.ascii_x - dx, asc), atext)
         if diff:
             p.setPen(QColor(self.diff_fg))
             for bi in sorted(diff):
                 if bi < len(atext):
-                    p.drawText(QPoint(int(self.ascii_x + bi * px), asc), atext[bi])
+                    p.drawText(QPoint(int(self.ascii_x - dx + bi * px), asc),
+                               atext[bi])
 
 
 class HexCompareView(QWidget):
@@ -560,6 +584,9 @@ class HexCompareView(QWidget):
             return False
         row = self.grid.find_pattern(pat, forward)
         if row is None:
+            if self.grid.result is None:
+                # close 竞态降级:状态已由 result_closed 发出,不补"未找到"
+                return False
             self.status_message.emit("未找到匹配")
             return False
         self._last_query = (query, is_hex)

@@ -1,4 +1,5 @@
-"""gui/hex_view 十六进制视图矩阵:三段渲染/分组列宽/跳转/查找循环/C数组/字节强调/读取有界。
+"""gui/hex_view 十六进制视图矩阵:三段渲染/分组列宽/跳转/查找循环/C数组/字节强调/
+水平滚动生效/close 竞态降级/读取有界。
 
 phase3 task-2 验收;offscreen grab 冒烟。渲染数学(hex_col_width/format_hex_row/
 byte 列位)为模块级纯函数,与 paintEvent 共用同一套排版(单一定义点)。
@@ -353,6 +354,32 @@ def test_paint_after_close_degrades_to_empty(qapp, tmp_path):
     v.set_result(None)  # 幂等
 
 
+def test_find_and_copy_after_close_degrade(qapp, tmp_path):
+    """close 后未及换新的竞态窗口:find/copy 先到 → 与 paintEvent 同一降级路径。
+
+    不向 Qt 槽抛 ValueError;引用自清、状态文案经 result_closed 信号统一
+    (view 层连接),find 不再补发"未找到匹配"。
+    """
+    pa, pb = _pair(tmp_path, _DATA16 * 8, _DATA16 * 8)
+    msgs: list[str] = []
+    v = _view()
+    v.status_message.connect(msgs.append)
+    r = diff_hex(pa, pb)
+    v.set_result(r)
+    r.close()  # 竞态窗口:close 后 find/copy 先到
+    assert v.copy_as_c_array() == ""  # 不抛 ValueError
+    assert v.grid.result is None  # 降级自清引用,不再触碰关闭的 reader
+    assert msgs and "已关闭" in msgs[-1]
+    v.set_result(None)  # 幂等
+    r2 = diff_hex(pa, pb)
+    v.set_result(r2)
+    r2.close()
+    assert v.find_next("41", True) is False  # 不抛 ValueError
+    assert v.grid.result is None
+    assert "已关闭" in msgs[-1]  # 未被"未找到匹配"覆盖
+    v.set_result(None)
+
+
 def test_empty_result_render(qapp, tmp_path):
     pa, pb = _pair(tmp_path, b"", b"")
     with closing(diff_hex(pa, pb)) as r:
@@ -364,3 +391,26 @@ def test_empty_result_render(qapp, tmp_path):
         assert v.find_next("41", True) is False
         assert v.jump_to_offset(0) is None
         assert v.copy_as_c_array() == ""
+
+
+# ---- 10. 水平滚动:绘制消费 hsb 值(三段内容真实平移) ----
+
+def test_horizontal_scroll_translates_content(qapp, tmp_path):
+    """窄视口下 hsb 有有效滚动域,滚动值必须被绘制消费。
+
+    回归:hsb 范围按 total_width-视口宽 设置,但 _paint_row 恒画固定 x ——
+    拖动是视觉 no-op,ASCII 边栏在窄视口下永远被裁掉。
+    """
+    pa, pb = _pair(tmp_path, _DATA16, _DATA16)
+    with closing(diff_hex(pa, pb)) as r:
+        v = _view(400, 200)  # 网格内容 ~616px(10pt)→ 窄视口必有水平滚动域
+        v.set_result(r)
+        g = v.grid
+        hsb = g.horizontalScrollBar()
+        assert hsb.maximum() > 0  # 几何前置:窄视口确有水平滚动域
+        at_rest = g.viewport().grab().toImage()  # 不含滚动条 → 差异只来自内容
+        hsb.setValue(hsb.maximum())
+        assert g._x_off() == hsb.value() > 0  # 平移量即 hsb 值(绘制消费点)
+        scrolled = g.viewport().grab().toImage()
+        assert not scrolled.isNull()  # value>0 绘制不异常
+        assert scrolled != at_rest  # 滚动真的移动了内容(非视觉 no-op)
