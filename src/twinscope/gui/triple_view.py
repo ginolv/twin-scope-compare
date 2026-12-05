@@ -82,6 +82,11 @@ class TripleTextView(QWidget):
         for v in self.panes:
             v.set_font(family, size)
 
+    def set_display(self, show_ws: bool, wrap: bool, tab_w: int) -> None:
+        """显示控制(Task 6):转发三栏(变高行虚拟化在 DiffTextView 内)。"""
+        for v in self.panes:
+            v.set_display(show_ws, wrap, tab_w)
+
     # ---- 数据 ----
     def set_result(self, result: TripleDiffResult | None) -> None:
         self._nav_pos = -1

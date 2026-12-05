@@ -26,6 +26,9 @@ OPTION_DEFAULTS: dict[str, object] = {
     "appearance/toolbar_style": "icon",
     "appearance/syntax": True,
     "appearance/fold_threshold": 3,
+    "appearance/show_whitespace": False,
+    "appearance/wrap": False,
+    "appearance/tab_width": 4,
     "text/ignore_whitespace": False,
     "text/ignore_case": False,
     "folder/default_mode": "binary",
@@ -187,6 +190,31 @@ class OptionsDialog(QDialog):
         self.chk_case.toggled.connect(lambda v: self._set("text/ignore_case", bool(v)))
         lay.addWidget(self.chk_ws)
         lay.addWidget(self.chk_case)
+        # 显示控制(Task 6):空白符号可视化 / 自动换行 / Tab 宽度(即时预览 → 广播)
+        self.chk_show_ws = QCheckBox("显示空白字符")
+        self.chk_wrap = QCheckBox("自动换行")
+        self.chk_show_ws.setChecked(bool(self._options["appearance/show_whitespace"]))
+        self.chk_wrap.setChecked(bool(self._options["appearance/wrap"]))
+        h3 = QHBoxLayout()
+        h3.addWidget(QLabel("Tab 宽度"))
+        self.spin_tab_width = QSpinBox()
+        self.spin_tab_width.setRange(2, 8)
+        h3.addWidget(self.spin_tab_width)
+        h3.addStretch()
+        lay.addLayout(h3)
+        # 初始化控件值后连线(构造期不触发预览)
+        self.chk_show_ws.toggled.connect(
+            lambda v: self._set("appearance/show_whitespace", bool(v), preview=True)
+        )
+        self.chk_wrap.toggled.connect(
+            lambda v: self._set("appearance/wrap", bool(v), preview=True)
+        )
+        self.spin_tab_width.setValue(int(self._options["appearance/tab_width"]))
+        self.spin_tab_width.valueChanged.connect(
+            lambda v: self._set("appearance/tab_width", int(v), preview=True)
+        )
+        lay.addWidget(self.chk_show_ws)
+        lay.addWidget(self.chk_wrap)
         lay.addStretch()
 
     def _build_folder_page(self) -> None:

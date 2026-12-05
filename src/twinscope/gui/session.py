@@ -243,6 +243,8 @@ class TextCompareSession(SessionView):
         # _fold_threshold 记录上次应用阈值(None=尚未应用,set_result 不自动折叠)
         self.fold = FoldController([])
         self._fold_threshold: int | None = None
+        # 显示控制(Task 6):默认全关;主窗创建钩子/选项广播会覆盖并缓存
+        self._display_opts = (False, False, 4)
         self.setAcceptDrops(True)
         self._build_view()
 
@@ -293,6 +295,7 @@ class TextCompareSession(SessionView):
             self._view = self.editor_view
         lay.addWidget(self._view)
         self._apply_languages()  # Task 2:按各侧来源设置语法高亮语言(含编辑态重建后的重套)
+        self._apply_display()  # Task 6:新建/切换路由的视图按会话缓存值套用显示控制
 
     # ---- 编辑模式状态机(Task 3) ----
     @property
@@ -465,6 +468,19 @@ class TextCompareSession(SessionView):
         if self.editor_view is not None:
             self.editor_view.set_highlight_enabled(self._hl_on)
 
+    # ---- 显示控制(Task 6):空白符号/自动换行/Tab 宽度 ----
+    def set_display_options(self, show_ws: bool, wrap: bool, tab_w: int) -> None:
+        """转发当前路由视图(免重建);缓存值供路由重建(_build_view)后重放。"""
+        self._display_opts = (bool(show_ws), bool(wrap), int(tab_w))
+        self._apply_display()
+
+    def _apply_display(self) -> None:
+        sw, wr, tw = self._display_opts
+        if self.text_view is not None:
+            self.text_view.set_display(sw, wr, tw)
+        elif self.editor_view is not None:
+            self.editor_view.set_display(sw, wr, tw)
+
     def jump_diff(self, direction: int) -> int | None:
         if self.text_view is None:
             return None
@@ -633,6 +649,10 @@ class TripleSession(SessionView):
 
     def set_font(self, family: str, size: int) -> None:
         self.triple_view.set_font(family, size)
+
+    def set_display_options(self, show_ws: bool, wrap: bool, tab_w: int) -> None:
+        """显示控制(Task 6):三栏均为 DiffTextView,继承 set_display。"""
+        self.triple_view.set_display(show_ws, wrap, tab_w)
 
     def reload(self, side: str = "both") -> None:
         """三方重载:无单侧语义,三侧 file 来源一律经 worker 重读重比。"""

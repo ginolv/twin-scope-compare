@@ -290,3 +290,22 @@ class TextEditorView(SessionView):
             f.setFamily(family)
             f.setPointSize(size)
             edit.setFont(f)
+
+    # ---- 显示控制(Task 6):空白符号 / 自动换行 / Tab 宽度(QTextOption 原生) ----
+    def set_display(self, show_ws: bool, wrap: bool, tab_w: int) -> None:
+        """套用显示选项;关回复原 NoWrap(构造期基线)。"""
+        from PySide6.QtGui import QTextOption
+
+        mask = (QTextOption.Flag.ShowTabsAndSpaces
+                | QTextOption.Flag.ShowLineAndParagraphSeparators)
+        for edit in (self.left_edit, self.right_edit):
+            opt = edit.document().defaultTextOption()
+            opt.setFlags(opt.flags() | mask if show_ws else opt.flags() & ~mask)
+            edit.document().setDefaultTextOption(opt)
+            edit.setWordWrapMode(QTextOption.WrapMode.WordWrap if wrap
+                                 else QTextOption.WrapMode.NoWrap)
+            # WordWrapMode 只控制断行风格:真正换行需 lineWrapMode=WidgetWidth
+            edit.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth if wrap
+                                 else QPlainTextEdit.LineWrapMode.NoWrap)
+            fm = edit.fontMetrics()
+            edit.setTabStopDistance(tab_w * fm.horizontalAdvance(" "))

@@ -492,6 +492,13 @@ class MainWindow(QMainWindow):
         for s in self._sessions:
             if isinstance(s, TextCompareSession) and s.text_view is not None:
                 s.apply_fold(threshold)
+        # 显示控制广播(Task 6):空白符号/自动换行/Tab 宽度套用所有文本/三方会话
+        sw = bool(opts.get("appearance/show_whitespace", False))
+        wr = bool(opts.get("appearance/wrap", False))
+        tw = int(opts.get("appearance/tab_width", 4))
+        for s in self._sessions:
+            if hasattr(s, "set_display_options"):
+                s.set_display_options(sw, wr, tw)
         if save:
             s = _settings()
             for key in OPTION_DEFAULTS:
@@ -503,6 +510,16 @@ class MainWindow(QMainWindow):
         self.home.set_font(family, size)
         for s in self._sessions:
             s.set_font(family, size)
+
+    def _apply_display_options(self, session) -> None:
+        """新会话按当前持久化选项套用显示控制(Task 6;与折叠阈值同模式)。"""
+        if hasattr(session, "set_display_options"):
+            o = load_options()
+            session.set_display_options(
+                bool(o["appearance/show_whitespace"]),
+                bool(o["appearance/wrap"]),
+                int(o["appearance/tab_width"]),
+            )
 
     def _open_options(self) -> None:
         opts = load_options()
@@ -622,6 +639,7 @@ class MainWindow(QMainWindow):
             rules=rules, opt=opt,
         )
         self._add_session(session)
+        self._apply_display_options(session)  # Task 6:创建即按持久化选项套用
         if is_rich_route(l_src, r_src):
             session.rerunRequested.emit()  # 富视图:worker 重比
         # 编辑器路由:视图已按载荷预填并实时 diff,无需 worker
@@ -681,6 +699,7 @@ class MainWindow(QMainWindow):
             rules=self._session_rules(), opt=opt,
         )
         self._add_session(session)
+        self._apply_display_options(session)  # Task 6:创建即按持久化选项套用
         session.rerunRequested.emit()  # 创建即比较(与双文件一致)
 
     def _run_triple_session(self, session: TripleSession) -> None:

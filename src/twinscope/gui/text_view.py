@@ -1,7 +1,15 @@
-"""自绘只读文本比较视图:QAbstractScrollArea + QPainter 按视口绘制(spec §5.3)。"""
+"""自绘只读文本比较视图:QAbstractScrollArea + QPainter 按视口绘制(spec §5.3)。
+
+Task 6 显示控制:空白字符可视化 / 自动换行(变高行虚拟化)/ Tab 宽度。
+显示变换(show_ws 或 wrap)开启时行文本经 ``expand_map`` 展开;span 按原偏移
+映射到展开域后与视觉段求交裁剪。双关时绘制与旧实现逐字节一致,Task 5 的
+恒等快速路径(_visible_seq()=range,零分配)不回归。
+"""
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Sequence
+from typing import NamedTuple
 
 from PySide6.QtCore import QPoint, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter
@@ -13,6 +21,81 @@ from .folding import FoldSeg, fold_bar_label
 from .gutter import CenterGutter
 from .highlight_palette import highlight_palette
 from .theme import ViewColors, theme_name_of
+
+
+class DisplayOptions(NamedTuple):
+    """显示控制三项(选项键 appearance/show_whitespace / wrap / tab_width)。"""
+
+    show_ws: bool = False
+    wrap: bool = False
+    tab_w: int = 4
+
+
+def expand_map(
+    text: str, tab_w: int, show_ws: bool, eol_mark: str = ""
+) -> tuple[str, list[int]]:
+    """expand_tabs_visual 的核心:返回(展开文本, 原字符 i → 展开偏移映射)。
+
+    starts 长度 = len(text)+1(末位哨兵 = 原文本在展开域的终点,不含 eol_mark),
+    span(原偏移对)据此映射后仍指向自己那几个字符的视觉展开。
+    """
+    out: list[str] = []
+    starts: list[int] = []
+    col = 0
+    for ch in text:
+        starts.append(len(out))
+        if ch == "\t":
+            if show_ws:
+                out.append("→")
+                col += 1
+                pad = tab_w - (col - 1) % tab_w - 1
+                if pad > 0:
+                    out.append("·" * pad)
+                col += pad
+            else:
+                nxt = (col // tab_w + 1) * tab_w
+                out.append(" " * (nxt - col))
+                col = nxt
+        elif ch == " " and show_ws:
+            out.append("·")
+            col += 1
+        else:
+            out.append(ch)
+            col += 1
+    starts.append(len(out))
+    return "".join(out) + eol_mark, starts
+
+
+def expand_tabs_visual(text: str, tab_w: int, show_ws: bool, eol_mark: str = "") -> str:
+    """渲染文本变换:tab 按制表位展开;show_ws 时空格→·、tab→→,行尾追加 eol_mark。"""
+    return expand_map(text, tab_w, show_ws, eol_mark)[0]
+
+
+def _wrap_breaks(text: str, width: float, fm: QFontMetricsF) -> list[int]:
+    """贪心折行切分:返回段边界 [0, e1, …, len(text)](段 = 相邻边界切片)。
+
+    逐字符累计宽度,``cur + cw > width 且 cur > 0`` 即断 —— 与绘制切分共用
+    同一宽度语义(_height_of 与 paint 不可能产生两套折行,申报点)。
+    """
+    breaks = [0]
+    cur = 0.0
+    for i, ch in enumerate(text):
+        cw = fm.horizontalAdvance(ch)
+        if cur + cw > width and cur > 0:
+            breaks.append(i)
+            cur = cw
+        else:
+            cur += cw
+    breaks.append(len(text))
+    return breaks
+
+
+def _layout_for(texts, width, tab_w: int, fm: QFontMetricsF) -> list[int]:
+    """纯函数:各文本在给定宽下的视觉行数(空行=1、恰宽=1、超宽=2、超长=多)。"""
+    return [
+        len(_wrap_breaks(expand_tabs_visual(t, tab_w, False), width, fm)) - 1
+        for t in texts
+    ]
 
 
 class DiffTextView(QAbstractScrollArea):
@@ -40,6 +123,11 @@ class DiffTextView(QAbstractScrollArea):
         self._lang: str | None = None
         self._hl_cache: dict[int, list[tuple[int, int, str]]] = {}
         self._hl_colors: dict[str, str] | None = None
+        # 显示控制(Task 6):默认全关 = 旧行为;布局缓存按需懒建
+        self._display = DisplayOptions()
+        self._lay_cache: dict[int, tuple[str, list[int] | None, list[int]]] = {}
+        self._px_prefix: list[int] | None = None  # 可见项像素前缀和(wrap 域)
+        self._lay_width = -1  # 上次布局用的视口宽(变化即失效)
         self.verticalScrollBar().setSingleStep(1)
         self.verticalScrollBar().setPageStep(10)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -55,6 +143,7 @@ class DiffTextView(QAbstractScrollArea):
         self._hl_cache.clear()  # 行内容已换,旧结果的高亮 span 全部失效
         self._sel = None
         self._hunk_rows = []
+        self._invalidate_layout()  # 行文本已换 → 布局缓存与像素前缀全部失效
         if result is not None:
             for i in range(len(result.hunks)):
                 rr = result.row_for_hunk(i)
@@ -110,7 +199,95 @@ class DiffTextView(QAbstractScrollArea):
         self._font = QFont(family, point_size)
         self._metrics = QFontMetricsF(self._font)
         self._lh = max(1, int(self._metrics.height()))
+        self._invalidate_layout()  # 度量已变 → 折行数/像素前缀失效
+        self._relayout_scroll()
         self.viewport().update()
+
+    # ---- 显示控制(Task 6):空白符号 / 自动换行 / Tab 宽度 ----
+    def set_display(self, show_ws: bool, wrap: bool, tab_w: int) -> None:
+        """套用显示选项;布局缓存失效并重排滚动(wrap 开 → 水平条禁用)。"""
+        self._display = DisplayOptions(bool(show_ws), bool(wrap), int(tab_w))
+        self._invalidate_layout()
+        self._relayout_scroll()
+        self.viewport().update()
+
+    def _invalidate_layout(self) -> None:
+        """行布局缓存与可见项像素前缀全部失效(结果/字体/显示/宽度变化)。"""
+        self._lay_cache.clear()
+        self._px_prefix = None
+
+    def _check_width(self) -> None:
+        """视口宽变化 → 折行数全失效(含滚动条隐现引起的间接变化)。"""
+        w = self.viewport().width()
+        if w != self._lay_width:
+            self._lay_width = w
+            self._invalidate_layout()
+
+    def resizeEvent(self, ev) -> None:
+        super().resizeEvent(ev)
+        self._check_width()
+        self._relayout_scroll()
+
+    # ---- 变高行布局缓存(Task 6):懒逐行折段 + 前缀和 + 像素↔可见项二分 ----
+    def _row_layout(self, row: int) -> tuple[str, list[int] | None, list[int]]:
+        """行渲染布局缓存:(展开文本, 原偏移→展开偏移, 视觉段边界)。
+
+        显示变换关 → (原文本, None, [0, len]) 与旧路径等价;开 → tab 按制表位
+        展开(+空白符号/行尾标记),wrap 时再按视口文本区宽贪心折段。
+        """
+        self._check_width()
+        hit = self._lay_cache.get(row)
+        if hit is not None:
+            return hit
+        r = self._result
+        text = ""
+        if r is not None and 0 <= row < r.total_rows:
+            m = r.mapping[row]
+            ln = m.left if self._side == "left" else m.right
+            if ln is not None:
+                source = r.left_lines if self._side == "left" else r.right_lines
+                text = strip_eol(source[ln])
+        d = self._display
+        if d.show_ws or d.wrap:
+            e, starts = expand_map(text, d.tab_w, d.show_ws, "¶" if d.show_ws else "")
+            if d.wrap:
+                w = max(1, self.viewport().width() - self.GUTTER_W - 6)
+                lay = (e, starts, _wrap_breaks(e, w, self._metrics))
+            else:
+                lay = (e, starts, [0, len(e)])
+        else:
+            lay = (text, None, [0, len(text)])
+        self._lay_cache[row] = lay
+        return lay
+
+    def _height_of(self, row: int) -> int:
+        """逻辑行的视觉行数(wrap 关恒 1;开 = 折段数,懒算并缓存)。"""
+        if not self._display.wrap:
+            return 1
+        return len(self._row_layout(row)[2]) - 1
+
+    def _item_height(self, vi: int, items: Sequence[int | FoldSeg]) -> int:
+        """可见项高度(视觉行数):折叠条恒 1,逻辑行 = _height_of。"""
+        item = items[vi]
+        if isinstance(item, tuple):
+            return 1  # 折叠条恒 1 视觉行(wrap 叠加申报点)
+        return self._height_of(item)
+
+    def _ensure_prefix(self, items: Sequence[int | FoldSeg]) -> list[int]:
+        """可见项像素前缀和:prefix[i] = 前 i 项总高(懒建,投影/布局变化即失效)。"""
+        self._check_width()
+        if self._px_prefix is not None and len(self._px_prefix) == len(items) + 1:
+            return self._px_prefix
+        pre = [0]
+        lh = self._lh
+        for i in range(len(items)):
+            pre.append(pre[-1] + self._item_height(i, items) * lh)
+        self._px_prefix = pre
+        return pre
+
+    def _item_at_px(self, px: int, pre: list[int], n: int) -> int:
+        """像素 → 可见项索引(前缀和二分,夹取到 [0, n))。"""
+        return max(0, min(bisect_right(pre, px) - 1, n - 1))
 
     @property
     def line_height(self) -> int:
@@ -118,7 +295,13 @@ class DiffTextView(QAbstractScrollArea):
 
     @property
     def first_row(self) -> int:
-        """视口顶可见项索引(未接投影时即逻辑屏行;Task 5 可见项域)。"""
+        """视口顶可见项索引(wrap 下自像素前缀二分换算;未接投影时即逻辑屏行)。"""
+        if self._display.wrap:
+            n = len(self._visible_seq())
+            if n == 0:
+                return 0
+            pre = self._ensure_prefix(self._visible_seq())
+            return self._item_at_px(self.verticalScrollBar().value(), pre, n)
         return self.verticalScrollBar().value()
 
     @property
@@ -138,17 +321,31 @@ class DiffTextView(QAbstractScrollArea):
         """
         self._visible_provider = fn
         self._sel = None  # 可见域选区随投影失效
+        self._px_prefix = None  # 投影变了 → 像素前缀失效(行高缓存仍有效)
         self._relayout_scroll()
         self.viewport().update()
 
     def refresh_projection(self) -> None:
         """投影内容变化(折叠/展开/重算)后:重排滚动范围并重绘(保持滚动位)。"""
         self._sel = None  # 选区存于可见项域,投影收缩/前移后旧索引指向别的行 → 失效
+        self._px_prefix = None  # 投影变了 → 像素前缀失效(行高缓存仍有效)
         self._relayout_scroll()
         self.viewport().update()
 
     def _relayout_scroll(self) -> None:
-        self.verticalScrollBar().setRange(0, max(0, self.visible_count() - 1))
+        sb = self.verticalScrollBar()
+        if self._display.wrap:
+            # 变高行:滚动条改像素域(0..总视觉高-视口高);水平条禁用(已换行)
+            pre = self._ensure_prefix(self._visible_seq())
+            vh = max(1, self.viewport().height())
+            sb.setRange(0, max(0, pre[-1] - vh))
+            sb.setSingleStep(self._lh)
+            sb.setPageStep(vh)
+            self.horizontalScrollBar().setRange(0, 0)
+            return
+        sb.setSingleStep(1)
+        sb.setPageStep(10)
+        sb.setRange(0, max(0, self.visible_count() - 1))
 
     # ---- 可见项来源:恒等快速路径(spec §5.3:逐帧路径零列表分配) ----
     def _projection(self) -> list[int | FoldSeg] | None:
@@ -207,14 +404,33 @@ class DiffTextView(QAbstractScrollArea):
         return item[0] if isinstance(item, tuple) else item
 
     def scroll_to_row(self, row: int) -> None:
-        """滚动到逻辑屏行(签名不变;内部换算为可见项索引)。"""
+        """滚动到逻辑屏行(签名不变;内部换算可见项,wrap 下再换算为像素)。"""
         sb = self.verticalScrollBar()
-        sb.setValue(max(sb.minimum(), min(sb.maximum(), self.row_to_visible_index(row))))
+        vi = self.row_to_visible_index(row)
+        if self._display.wrap:
+            pre = self._ensure_prefix(self._visible_seq())
+            target = pre[vi] if vi < len(pre) else (pre[-1] if pre else 0)
+        else:
+            target = vi
+        sb.setValue(max(sb.minimum(), min(sb.maximum(), target)))
 
     def scroll_centered(self, row: int) -> None:
-        vi = self.row_to_visible_index(row)
         sb = self.verticalScrollBar()
-        sb.setValue(max(sb.minimum(), min(sb.maximum(), vi - self.visible_rows() // 3)))
+        vi = self.row_to_visible_index(row)
+        if self._display.wrap:
+            pre = self._ensure_prefix(self._visible_seq())
+            base = pre[vi] if vi < len(pre) else (pre[-1] if pre else 0)
+            off = base - self.visible_rows() * self._lh // 3
+        else:
+            off = vi - self.visible_rows() // 3
+        sb.setValue(max(sb.minimum(), min(sb.maximum(), off)))
+
+    # ---- 垂直滚动步长(wrap=像素,nowrap=可见项) ----
+    def _vstep(self) -> int:
+        return self._lh if self._display.wrap else 1
+
+    def _vpage(self) -> int:
+        return self.visible_rows() * self._vstep()
 
     # ---- 差异导航 ----
     def next_diff_row(self, from_row: int) -> int | None:
@@ -233,11 +449,14 @@ class DiffTextView(QAbstractScrollArea):
 
     # ---- 选择与复制(只读) ----
     def _vis_index_at_y(self, y: int) -> int:
-        """y 像素 → 可见项索引(视口顶可见项索引 + 行偏移,夹取到可见范围)。"""
-        sb = self.verticalScrollBar()
+        """y 像素 → 可见项索引(wrap:视口顶像素 + y 做前缀二分 → 整逻辑行选区)。"""
         n = self.visible_count()
         if n == 0:
             return 0
+        if self._display.wrap:
+            pre = self._ensure_prefix(self._visible_seq())
+            return self._item_at_px(self.verticalScrollBar().value() + y, pre, n)
+        sb = self.verticalScrollBar()
         return max(0, min(sb.value() + y // self._lh, n - 1))
 
     def _row_at_y(self, y: int) -> int:
@@ -296,16 +515,16 @@ class DiffTextView(QAbstractScrollArea):
             self.jump_requested.emit(-1)
             return
         if k == Qt.Key.Key_Down:
-            sb.setValue(sb.value() + 1)
+            sb.setValue(sb.value() + self._vstep())
             return
         if k == Qt.Key.Key_Up:
-            sb.setValue(sb.value() - 1)
+            sb.setValue(sb.value() - self._vstep())
             return
         if k == Qt.Key.Key_PageDown:
-            sb.setValue(sb.value() + self.visible_rows())
+            sb.setValue(sb.value() + self._vpage())
             return
         if k == Qt.Key.Key_PageUp:
-            sb.setValue(sb.value() - self.visible_rows())
+            sb.setValue(sb.value() - self._vpage())
             return
         if k == Qt.Key.Key_Home:
             sb.setValue(sb.minimum())
@@ -352,13 +571,16 @@ class DiffTextView(QAbstractScrollArea):
             return
         p.setFont(self._font)
         c = self._colors
-        fm = self._metrics
         lh = self._lh
         items = self._visible_seq()  # 恒等路径 = range,零分配(spec §5.3)
-        first = self.first_row
-        vis = self.visible_rows() + 1
         n = len(items)
         sel = self.selection()
+        if self._display.wrap:
+            self._paint_wrapped(p, r, c, lh, items, n, sel)
+            p.end()
+            return
+        first = self.first_row
+        vis = self.visible_rows() + 1
         max_right = 0
         width = self.viewport().width()
         for vi in range(first, min(first + vis, n)):
@@ -394,41 +616,161 @@ class DiffTextView(QAbstractScrollArea):
             p.setPen(QColor(c.gutter_bg))
             p.drawLine(self.GUTTER_W, y, self.GUTTER_W, y + lh)
             if ln is not None:
-                source = r.left_lines if self._side == "left" else r.right_lines
-                text = strip_eol(source[ln])
                 x = self.GUTTER_W + 6 - self.horizontalScrollBar().value()
-                if m.hunk >= 0:
-                    ml = r.left_lines[m.left] if m.left is not None else ""
-                    mr = r.right_lines[m.right] if m.right is not None else ""
-                    spans = self._inline.spans_for(row, ml, mr)
-                    side_spans = spans[0] if self._side == "left" else spans[1]
-                    if side_spans and self._hunk_kind(m) == "both":
-                        inline_c = QColor(c.inline_left if self._side == "left" else c.inline_right)
-                        for s in side_spans:
-                            sx = int(x + fm.horizontalAdvance(text[:s.start]))
-                            w = int(fm.horizontalAdvance(text[s.start:s.end]))
-                            p.fillRect(QRect(sx, y, w, lh), inline_c)
-                p.setPen(QColor(c.fg))
-                p.drawText(QPoint(int(x), y + int(fm.ascent())), text)
-                if self._hl_colors is not None:
-                    # 前景分段染色:基线整行先画,彩色分段叠画其上(span 懒取自缓存)
-                    fg_pen = QColor(c.fg)
-                    for s0, s1, key in self.highlight_spans_for_row(row):
-                        if s0 >= len(text):
-                            break
-                        seg = text[s0:s1]
-                        if not seg:
-                            continue
-                        p.setPen(QColor(self._hl_colors[key]))
-                        p.drawText(QPoint(int(x + fm.horizontalAdvance(text[:s0])),
-                                          y + int(fm.ascent())), seg)
-                    p.setPen(fg_pen)
-                max_right = max(max_right, int(x + fm.horizontalAdvance(text)))
+                max_right = max(max_right, self._draw_row_text(p, r, row, m, ln, y, lh, x))
         hsb = self.horizontalScrollBar()
         need = max(0, max_right + 24 - self.viewport().width())
         if need > hsb.maximum():
             hsb.setRange(0, need)
         p.end()
+
+    def _paint_wrapped(self, p, r, c, lh, items, n, sel) -> None:
+        """wrap 模式绘制:可见项按像素前缀定位,逻辑行按视觉段切分绘制。
+
+        起始项可从行中部进入(视口顶落在高行的第 k 视觉行):该行自整行顶
+        重画,QPainter 视口裁剪掉越界部分;折叠条仍只画 1 视觉行。
+        """
+        self._check_width()
+        pre = self._ensure_prefix(items)
+        sb = self.verticalScrollBar().value()
+        vh = self.viewport().height()
+        width = self.viewport().width()
+        vi = self._item_at_px(sb, pre, n)
+        y = pre[vi] - sb
+        while vi < n and y < vh:
+            item = items[vi]
+            h = self._item_height(vi, items) * lh
+            if isinstance(item, tuple):
+                bar_bg = QColor(c.sel) if sel is not None and sel[0] <= vi <= sel[1] \
+                    else QColor(c.gutter_bg)
+                p.fillRect(0, y, width, lh, bar_bg)
+                p.setPen(QColor(c.lineno))
+                p.drawText(QRect(0, y, width, lh),
+                           int(Qt.AlignmentFlag.AlignCenter), fold_bar_label(item))
+            else:
+                row = item
+                m = r.mapping[row]
+                ln = m.left if self._side == "left" else m.right
+                row_bg: QColor | None = None
+                if sel is not None and sel[0] <= vi <= sel[1]:
+                    row_bg = QColor(c.sel)
+                elif m.hunk >= 0:
+                    kind = self._hunk_kind(m)
+                    row_bg = QColor(c.hunk_both if kind == "both"
+                                    else c.hunk_left if kind == "left" else c.hunk_right)
+                if row_bg is not None:
+                    p.fillRect(0, y, width, h, row_bg)
+                p.fillRect(0, y, self.GUTTER_W, h, QColor(c.gutter_bg))
+                if ln is not None:
+                    p.setPen(QColor(c.lineno))
+                    p.drawText(QRect(4, y, self.GUTTER_W - 8, lh),
+                               int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+                               str(ln + 1))
+                p.setPen(QColor(c.gutter_bg))
+                p.drawLine(self.GUTTER_W, y, self.GUTTER_W, y + h)
+                if ln is not None:
+                    self._draw_row_text(p, r, row, m, ln, y, lh, self.GUTTER_W + 6)
+            vi += 1
+            y += h
+
+    def _draw_row_text(self, p, r, row, m, ln: int, y: int, lh: int, x: float) -> int:
+        """画一行文本 + 行内 diff 背景 + 语法高亮前景;x = 文本起点,返回文本右缘。
+
+        显示变换(show_ws/wrap)关:与旧实现逐字节一致(恒等路径零额外开销);
+        开:渲染文本经 expand_map 展开,span 按原偏移映射到展开域并按视觉段裁剪。
+        """
+        c = self._colors
+        fm = self._metrics
+        source = r.left_lines if self._side == "left" else r.right_lines
+        text = strip_eol(source[ln])
+        if not self._display.wrap and not self._display.show_ws:
+            if m.hunk >= 0:
+                ml = r.left_lines[m.left] if m.left is not None else ""
+                mr = r.right_lines[m.right] if m.right is not None else ""
+                spans = self._inline.spans_for(row, ml, mr)
+                side_spans = spans[0] if self._side == "left" else spans[1]
+                if side_spans and self._hunk_kind(m) == "both":
+                    inline_c = QColor(c.inline_left if self._side == "left" else c.inline_right)
+                    for s in side_spans:
+                        sx = int(x + fm.horizontalAdvance(text[:s.start]))
+                        w = int(fm.horizontalAdvance(text[s.start:s.end]))
+                        p.fillRect(QRect(sx, y, w, lh), inline_c)
+            p.setPen(QColor(c.fg))
+            p.drawText(QPoint(int(x), y + int(fm.ascent())), text)
+            if self._hl_colors is not None:
+                # 前景分段染色:基线整行先画,彩色分段叠画其上(span 懒取自缓存)
+                fg_pen = QColor(c.fg)
+                for s0, s1, key in self.highlight_spans_for_row(row):
+                    if s0 >= len(text):
+                        break
+                    seg = text[s0:s1]
+                    if not seg:
+                        continue
+                    p.setPen(QColor(self._hl_colors[key]))
+                    p.drawText(QPoint(int(x + fm.horizontalAdvance(text[:s0])),
+                                      y + int(fm.ascent())), seg)
+                p.setPen(fg_pen)
+            return int(x + fm.horizontalAdvance(text))
+        e, starts, breaks = self._row_layout(row)
+        self._draw_expanded(p, r, row, m, y, lh, x, len(text), e, starts, breaks)
+        return int(x + fm.horizontalAdvance(e))
+
+    def _draw_expanded(self, p, r, row, m, y, lh, x, tlen, e, starts, breaks) -> None:
+        """显示变换路径:逐视觉段画展开文本;span 原偏移映射到展开域后逐段裁剪。"""
+        c = self._colors
+        fm = self._metrics
+        segs = [(breaks[k], breaks[k + 1]) for k in range(len(breaks) - 1)]
+        if m.hunk >= 0:
+            ml = r.left_lines[m.left] if m.left is not None else ""
+            mr = r.right_lines[m.right] if m.right is not None else ""
+            spans = self._inline.spans_for(row, ml, mr)
+            side_spans = spans[0] if self._side == "left" else spans[1]
+            if side_spans and self._hunk_kind(m) == "both":
+                inline_c = QColor(c.inline_left if self._side == "left" else c.inline_right)
+                for s in side_spans:
+                    es0, es1 = self._to_expanded(starts, s.start, s.end, tlen)
+                    for k, (a, b) in enumerate(segs):
+                        lo, hi = max(es0, a), min(es1, b)
+                        if lo >= hi:
+                            continue  # span 与该视觉段不相交 → 裁剪
+                        sx = int(x + fm.horizontalAdvance(e[a:lo]))
+                        w = int(fm.horizontalAdvance(e[lo:hi]))
+                        p.fillRect(QRect(sx, y + k * lh, w, lh), inline_c)
+        asc = int(fm.ascent())
+        nseg = len(segs)
+        has_mark = self._display.show_ws and nseg > 0 and e.endswith("¶")
+        for k, (a, b) in enumerate(segs):
+            yk = y + k * lh
+            p.setPen(QColor(c.fg))
+            if has_mark and k == nseg - 1 and b > a:
+                # 行尾 ¶ 用行号色,主文本仍 fg(§显示空白)
+                p.drawText(QPoint(int(x), yk + asc), e[a:b - 1])
+                p.setPen(QColor(c.lineno))
+                p.drawText(QPoint(int(x + fm.horizontalAdvance(e[a:b - 1])), yk + asc), "¶")
+            else:
+                p.drawText(QPoint(int(x), yk + asc), e[a:b])
+        if self._hl_colors is not None:
+            fg_pen = QColor(c.fg)
+            for s0, s1, key in self.highlight_spans_for_row(row):
+                if s0 >= tlen:
+                    break
+                es0, es1 = self._to_expanded(starts, s0, s1, tlen)
+                for k, (a, b) in enumerate(segs):
+                    lo, hi = max(es0, a), min(es1, b)
+                    if lo >= hi:
+                        continue
+                    p.setPen(QColor(self._hl_colors[key]))
+                    p.drawText(QPoint(int(x + fm.horizontalAdvance(e[a:lo])),
+                                      y + k * lh + asc), e[lo:hi])
+            p.setPen(fg_pen)
+
+    @staticmethod
+    def _to_expanded(starts: list[int] | None, s0: int, s1: int, tlen: int) -> tuple[int, int]:
+        """原文本偏移 [s0, s1) → 展开域偏移(夹取;未变换时恒等映射)。"""
+        if starts is None:
+            return max(0, min(s0, tlen)), max(0, min(s1, tlen))
+        return (starts[max(0, min(s0, len(starts) - 1))],
+                starts[max(0, min(s1, len(starts) - 1))])
 
 
 class TextCompareView(QWidget):
@@ -484,6 +826,11 @@ class TextCompareView(QWidget):
         """语法高亮语言(Task 2):转发左右两栏并清各自懒 span 缓存。"""
         self.left.set_language(lang)
         self.right.set_language(lang)
+
+    def set_display(self, show_ws: bool, wrap: bool, tab_w: int) -> None:
+        """显示控制(Task 6):转发左右两栏(各栏独立变高换行,同行错位已接受)。"""
+        self.left.set_display(show_ws, wrap, tab_w)
+        self.right.set_display(show_ws, wrap, tab_w)
 
     # ---- 折叠(Task 5):会话注入控制器,两栏可见项投影统一来自它 ----
     def attach_fold(self, controller) -> None:
