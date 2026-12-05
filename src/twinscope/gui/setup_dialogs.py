@@ -98,6 +98,48 @@ class FileCompareSetupDialog(_SetupDialog):
         super().__init__(parent, "文件比较", "左侧文件", "右侧文件", "text", False)
 
 
+class TripleFileSetupDialog(QDialog):
+    """三方文件比较 setup(10C):三个文件选择器(左=基准 / 中 / 右),复用 path_row
+    与最近列表。存在性校验沿用两方对话框做法不做即时校验,由创建入口状态栏提示。"""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("三方文件比较")
+        self.setMinimumWidth(560)
+        v = QVBoxLayout(self)
+        t = QLabel("三方文件比较:左栏为基准")
+        f = t.font()
+        f.setPointSize(14)
+        f.setBold(True)
+        t.setFont(f)
+        v.addWidget(t)
+        row_a, self.combo_left = path_row(self, "左侧文件(基准)", "text", False)
+        row_b, self.combo_mid = path_row(self, "中间文件", "text", False)
+        row_c, self.combo_right = path_row(self, "右侧文件", "text", False)
+        v.addWidget(row_a)
+        v.addWidget(row_b)
+        v.addWidget(row_c)
+        self.buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText("比较")
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        v.addWidget(self.buttons)
+
+    @property
+    def path_a(self) -> str:
+        return self.combo_left.currentText().strip()
+
+    @property
+    def path_b(self) -> str:
+        return self.combo_mid.currentText().strip()
+
+    @property
+    def path_c(self) -> str:
+        return self.combo_right.currentText().strip()
+
+
 class TextCompareSetupDialog(QDialog):
     """文本比较 setup(10A):每侧来源三选一(文件 | 粘贴板 | 空白)+ 联动控件。
 

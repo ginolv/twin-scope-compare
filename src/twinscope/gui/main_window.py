@@ -20,6 +20,7 @@ from ..app.loader import load_text_side
 from ..app.orchestrator import Worker
 from ..app.scratch import new_scratch_side
 from ..core.diff.engine import compare
+from ..core.diff.triple import diff_triple
 from ..core.image import AlignMode, diff_images
 from ..core.rules.ruleset import BUILT_IN, RuleSet
 from ..core.scan.scanner import FolderScanner
@@ -33,12 +34,14 @@ from .session import (
     SessionView,
     SideSource,
     TextCompareSession,
+    TripleSession,
     is_rich_route,
 )
 from .setup_dialogs import (
     FileCompareSetupDialog,
     FolderSetupDialog,
     TextCompareSetupDialog,
+    TripleFileSetupDialog,
 )
 from .theme import THEMES, apply_theme, view_colors
 
@@ -210,6 +213,10 @@ class MainWindow(QMainWindow):
             if dlg.exec() == TextCompareSetupDialog.DialogCode.Accepted:
                 l_src, r_src = dlg.sources()
                 self._create_text_session(l_src, r_src, kind=SessionKind.TEXT_COMPARE)
+        elif key == "triple":  # 三方文件比较(10C):三路径 setup
+            dlg = TripleFileSetupDialog(self)
+            if dlg.exec() == TripleFileSetupDialog.DialogCode.Accepted:
+                self._create_triple_session(dlg.path_a, dlg.path_b, dlg.path_c)
         elif key == "image":
             self._prompt_image_paths()
 
@@ -241,13 +248,23 @@ class MainWindow(QMainWindow):
         elif kind == "mixed":
             self.statusBar().showMessage("文件夹与文件不能互相比较")
 
-    # ---- 启动参数路由(Task 10B):消费 parse_launch_args 结果,复用既有创建入口 ----
+    # ---- 启动参数路由(Task 10B/10C):消费 parse_launch_args 结果,复用既有创建入口 ----
     def apply_launch_request(self, req: LaunchRequest | LaunchError) -> None:
-        """按 kind 建会话;错误/暂缓 kind → critical 后回首页(应用不退出)。"""
-        if isinstance(req, LaunchError) or req.message:  # 错误文案由解析层单源携带
+        """按 kind 建会话;错误/暂缓 kind → critical 后回首页(应用不退出)。
+
+        10C:three_files 落地为三方会话,解析层暂缓文案对该 kind 不再触发
+        (文案保留在解析层仅供回退,主路径已死)。
+        """
+        if isinstance(req, LaunchError):  # 错误文案由解析层单源携带
             QMessageBox.critical(None, "TwinScope", req.message)
             return
         kind, paths = req.kind, req.paths
+        if kind == "three_files":  # 三方文件比较:a=左基准 / b=中 / c=右
+            self._create_triple_session(paths[0], paths[1], paths[2])
+            return
+        if req.message:  # 剩余暂缓 kind(three_dirs)→ critical 后回首页
+            QMessageBox.critical(None, "TwinScope", req.message)
+            return
         if kind == "one_file":  # 文本比较:(file, blank)——file 侧只读预填,blank 侧可实时输入
             self._create_text_session(
                 SideSource.file(paths[0]), SideSource.blank(""),
@@ -280,6 +297,9 @@ class MainWindow(QMainWindow):
         act_ntc = QAction("文本比较", self)
         act_ntc.triggered.connect(lambda: self._on_card("compare"))
         m_new.addAction(act_ntc)
+        act_ntr = QAction("三方文件比较", self)
+        act_ntr.triggered.connect(lambda: self._on_card("triple"))
+        m_new.addAction(act_ntr)
         act_ni = QAction("图片比较", self)
         act_ni.triggered.connect(lambda: self._on_card("image"))
         m_new.addAction(act_ni)
@@ -524,12 +544,7 @@ class MainWindow(QMainWindow):
         if resolved is None:
             return
         l_src, r_src = resolved
-        defaults = load_options()  # 新会话取选项对话框的默认忽略规则(FR-14-07)
-        rules = RuleSet(
-            rule_id="session-default",
-            ignore_whitespace=bool(defaults["text/ignore_whitespace"]),
-            ignore_case=bool(defaults["text/ignore_case"]),
-        )
+        rules = self._session_rules()
         base = "文件比较" if kind is SessionKind.TEXT else "文本比较"
         session = TextCompareSession(
             self._colors, l_src, r_src, kind=kind,
@@ -570,9 +585,76 @@ class MainWindow(QMainWindow):
                 return False
         return True
 
-    def _big_file_confirm(self, l_src: tuple, r_src: tuple) -> DiffOptions | None:
+    def _session_rules(self) -> RuleSet:
+        """新会话默认忽略规则(选项对话框 FR-14-07;文本与三方会话共用)。"""
+        defaults = load_options()
+        return RuleSet(
+            rule_id="session-default",
+            ignore_whitespace=bool(defaults["text/ignore_whitespace"]),
+            ignore_case=bool(defaults["text/ignore_case"]),
+        )
+
+    # ---- 三方文件比较(Task 10C):TRIPLE 会话,worker 三侧 loader 重读重比 ----
+    def _create_triple_session(self, a: str, b: str, c: str) -> None:
+        for label, p in (("左侧", a), ("中间", b), ("右侧", c)):
+            if not os.path.isfile(p):
+                self.statusBar().showMessage(f"{label}文件不存在:{p}")
+                return
+        opt = self._big_file_confirm(
+            SideSource.file(a), SideSource.file(b), SideSource.file(c)
+        )
+        if opt is None:
+            return
+        session = TripleSession(
+            self._colors, (a, b, c),
+            title=self._title_for(SessionKind.TRIPLE, "三方文件比较"),
+            rules=self._session_rules(), opt=opt,
+        )
+        self._add_session(session)
+        session.rerunRequested.emit()  # 创建即比较(与双文件一致)
+
+    def _run_triple_session(self, session: TripleSession) -> None:
+        a, b, c = session.paths
+        opt, rules = session.opt, session.rules
+        self._worker_cleanup()
+        self._generation += 1
+        gen = self._generation
+        for p in session.paths:  # 三路径均入最近列表(与双文件一致)
+            push_recent("text", p)
+        worker = Worker(lambda token, progress: self._triple_task(a, b, c, opt, rules, token))
+        worker.progressed.connect(lambda d, t, m: self.statusBar().showMessage(m))
+        worker.done.connect(lambda res, g=gen, s=session: self._triple_done(res, g, s))
+        worker.failed.connect(
+            lambda m, g=gen, s=session: self._text_failed(m, g, s, "三方文件比较失败")
+        )
+        worker.was_cancelled.connect(lambda: self.statusBar().showMessage("已取消"))
+        self._worker = worker
+        self.statusBar().showMessage("正在比较…")
+        worker.start()
+
+    @staticmethod
+    def _triple_task(a: str, b: str, c: str, opt: DiffOptions, rules, token) -> object:
+        at = load_text_side(a, opt, token)  # 单侧二进制/超大 → 既有失败路径
+        bt = load_text_side(b, opt, token)
+        ct = load_text_side(c, opt, token)
+        return diff_triple(at[0], bt[0], ct[0], rules, opt, token)
+
+    def _triple_done(self, result, gen: int, session: TripleSession) -> None:
+        if gen != self._generation or session not in self._sessions:
+            return
+        session.set_result(result)
+        if result.identical:
+            self.statusBar().showMessage("三个文件相同")
+        else:
+            self.statusBar().showMessage(
+                f"完成:中栏 {len(result.hunks_b)} 个差异块,"
+                f"右栏 {len(result.hunks_c)} 个差异块"
+            )
+
+    def _big_file_confirm(self, *sources: tuple) -> DiffOptions | None:
+        """大文件确认;10C 起接受任意数量来源(三方逐侧检查)。"""
         opt = DiffOptions()
-        paths = [src[1] for src in (l_src, r_src) if src[0] == "file"]
+        paths = [src[1] for src in sources if src[0] == "file"]
         over = [p for p in paths if os.path.getsize(p) > opt.max_file_bytes]
         if over:
             cap = opt.max_file_bytes // (1024 * 1024)
@@ -621,14 +703,14 @@ class MainWindow(QMainWindow):
                 f"完成:{len(result.hunks)} 个差异块,{result.diff_lines} 行差异"
             )
 
-    def _text_failed(self, msg: str, gen: int, session: TextCompareSession) -> None:
+    def _text_failed(self, msg: str, gen: int, session, title: str = "文本比较失败") -> None:
         if gen != self._generation or session not in self._sessions:
             return
         if msg.startswith("疑似二进制文件"):
             QMessageBox.information(self, "无法用文本视图比较", msg + "\n(MVP 暂无十六进制视图)")
             self.statusBar().showMessage("二进制文件已跳过")
         else:
-            self._show_error("文本比较失败", msg)
+            self._show_error(title, msg)
 
     def _prompt_image_paths(self) -> None:
         from PySide6.QtWidgets import QFileDialog
@@ -711,6 +793,8 @@ class MainWindow(QMainWindow):
         elif isinstance(view, TextCompareSession) and view.is_rich:
             self._run_text_session(view)
         # 编辑器路由:视图内实时 diff,rerun 无需 worker
+        elif isinstance(view, TripleSession):
+            self._run_triple_session(view)
         elif isinstance(view, ImageSessionView) and view.params is not None:
             self._run_image_session(view)
 
@@ -740,6 +824,9 @@ class MainWindow(QMainWindow):
             return
         if isinstance(cur, TextCompareSession):
             cur.reload(side)  # 文本会话:file 侧重读 / clipboard 侧重取 / blank no-op(10A)
+            return
+        if isinstance(cur, TripleSession):
+            cur.reload(side)  # 三方会话(10C):忽略 side,三侧经 worker 全部重读
 
     def _install_shortcuts(self) -> None:
         from PySide6.QtGui import QKeySequence, QShortcut

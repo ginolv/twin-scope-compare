@@ -203,10 +203,21 @@ def test_launch_error_shows_message_no_session(qapp, monkeypatch):
     _assert_critical_only(monkeypatch, w, LaunchError("路径不存在: ghost"), "路径不存在: ghost")
 
 
-def test_three_files_deferred_message_no_session(qapp, monkeypatch):
+def test_three_files_creates_triple_session(qapp, tmp_path, monkeypatch):
+    """10C:三方文件对比落地 → TRIPLE 会话(原「后续版本提供」暂缓路径移除)。"""
+    a, b = _two_files(tmp_path)
+    c = tmp_path / "c.txt"
+    c.write_text("gamma\n", encoding="utf-8")
+    shown = []
+    monkeypatch.setattr(mw.QMessageBox, "critical", staticmethod(lambda *arg: shown.append(arg)))
     w = mw.MainWindow()
-    req = LaunchRequest("three_files", ["a", "b", "c"], "三方文件对比将在后续版本提供")
-    _assert_critical_only(monkeypatch, w, req, "三方文件对比将在后续版本提供")
+    w.apply_launch_request(LaunchRequest("three_files", [a, b, str(c)], "陈旧暂缓文案"))
+    assert shown == []  # 暂缓文案不再对本 kind 触发(解析层保留仅供回退)
+    assert len(w._sessions) == 1
+    s = w._sessions[0]
+    assert s.kind is SessionKind.TRIPLE
+    assert s.paths == (a, b, str(c))  # 参数顺序 = 栏序(左基准/中/右)
+    _wait_until(lambda: s.triple_view.view_a.result is not None, qapp)  # 立即比较
 
 
 def test_three_dirs_deferred_message_no_session(qapp, monkeypatch):
