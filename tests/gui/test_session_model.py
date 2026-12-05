@@ -268,6 +268,31 @@ def test_drop_blank_side_to_file_cleans_scratch(qapp, tmp_path):
     assert s.editor_view.right_edit.toPlainText() == "dropped\n"
 
 
+def test_drop_unreadable_file_zero_mutation_keeps_scratch(qapp, tmp_path):
+    """先读后改:编辑器路由读取失败(二进制)→ 零变更(来源/scratch 登记/视图原样)。"""
+    binf = tmp_path / "blob.bin"
+    binf.write_bytes(b"\x00\x01binary")
+    p, d = new_scratch_side()
+    s = TextCompareSession(view_colors("light"), SideSource.clipboard("c"), SideSource.blank(p))
+    called = []
+    reruns = []
+    msgs = []
+    s.set_drop_handler(lambda side, path: called.append((side, path)))
+    s.rerunRequested.connect(lambda: reruns.append(1))
+    s.statusMessage.connect(msgs.append)
+    s.set_confirm_switch(lambda side, path: True)
+    assert s.handle_drop(str(binf), "right") == "failed-text"
+    assert s.r_src == SideSource.blank(p)  # 来源不变(仍 blank)
+    assert s._scratch_dirs.get("right") == d  # scratch 登记未丢
+    assert not s.editor_view.right_edit.isReadOnly()  # 草稿原样(未变只读)
+    assert s.editor_view.right_edit.toPlainText() == ""
+    assert called == []  # 未换源 → 不触发主窗口成功路径(无「已载入…」)
+    assert reruns == []  # 不重比
+    assert any("读取失败" in m for m in msgs)
+    s.cleanup()
+    assert not os.path.isdir(d)  # 失败后关闭会话仍清理 scratch
+
+
 def test_drop_flip_to_double_file_promotes_rich(qapp, tmp_path):
     a = tmp_path / "a.txt"
     a.write_text("a\n", encoding="utf-8")

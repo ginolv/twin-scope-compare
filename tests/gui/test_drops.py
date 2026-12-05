@@ -558,6 +558,31 @@ def test_text_compare_drop_declined_keeps_side(qapp, tmp_path, monkeypatch):
     assert any("已取消切换来源" in m for m in msgs)
 
 
+def test_text_compare_drop_unreadable_file_zero_mutation_no_success_msg(qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    binf = tmp_path / "blob.bin"
+    binf.write_bytes(b"\x00\x01binary")
+    w = mw.MainWindow()
+    w._create_text_session(SideSource.clipboard("left content"), SideSource.clipboard("r"))
+    s = w._sessions[0]
+    monkeypatch.setattr(
+        mw.QMessageBox, "question",
+        lambda *a, **k: QMessageBox.StandardButton.Yes,
+    )
+    notes = []
+    w.statusBar().messageChanged.connect(notes.append)
+    s.resize(800, 400)
+    s.show()
+    qapp.processEvents()
+    s.dropEvent(_drop_ev(_url_mime([str(binf)]), x=100))  # 左半区(确认→是)
+    assert s.l_src == SideSource.clipboard("left content")  # 读取失败 → 来源零变更
+    assert not s.editor_view.left_edit.isReadOnly()  # 编辑器草稿原样(未变只读)
+    assert s.editor_view.left_edit.toPlainText() == "left content"
+    assert w.statusBar().currentMessage().startswith("读取失败")  # 仅失败状态
+    assert not any(m.startswith("已载入拖放文件到") for m in notes)  # 无误导成功提示
+
+
 def test_text_compare_drop_flip_to_double_file_recompares_via_worker(qapp, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
 

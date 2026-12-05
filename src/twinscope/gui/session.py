@@ -349,15 +349,21 @@ class TextCompareSession(SessionView):
         if self._confirm_switch is not None and not self._confirm_switch(side, path):
             return "declined-text"
         old = self._side_src(side)
+        # 编辑器路由(换源后另一侧仍非 file):先读后改 —— 读取失败零变更
+        # (来源/scratch 登记不变,编辑器草稿保留),仅经 _read_file 报「读取失败」状态;
+        # 富视图路由仍由 worker 经 loader 读取(失败在其内报告),不在换源前预读。
+        text: str | None = None
+        if self._side_src("right" if side == "left" else "left").kind != "file":
+            text = self._read_file(path)
+            if text is None:
+                return "failed-text"
         self._set_side_src(side, SideSource.file(path))
         if old.kind == "blank":
             self._discard_side_scratch(side)  # 被替换的空白侧 scratch 立即清理
         if self.is_rich and self.editor_view is not None:
             self._build_view()  # 双文件 → 升级富视图(旧编辑器废弃)
         elif self.editor_view is not None:
-            text = self._read_file(path)
-            if text is not None:
-                self.editor_view.set_side_text(side, text, editable=False)
+            self.editor_view.set_side_text(side, text, editable=False)
         self._after_source_change(side, path)
         return "ok-text"
 
@@ -396,4 +402,5 @@ class TextCompareSession(SessionView):
         elif result == "hint-folder-only":
             self.statusMessage.emit("此处仅支持拖入文件")
         # ok-text:状态提示由主窗口 _on_text_side_dropped 发出(「已载入拖放文件到…」)
+        # failed-text:「读取失败:…」已由 _read_file 报告,零变更不另发成功/取消提示
         ev.acceptProposedAction()
