@@ -48,6 +48,7 @@ class RuleSet:
     ignore_all_whitespace: bool = False   # 删除全部空白
     ignore_case: bool = False
     ignore_blank_lines: bool = False
+    ignore_eol: bool = False              # 去行尾 EOL(\r/\r\n/\n,CRLF vs LF 判等)
 
     def _rx(self, globs: tuple[str, ...]) -> list[re.Pattern[str]]:
         return [glob_to_regex(g) for g in globs]
@@ -68,8 +69,12 @@ class RuleSet:
         return self.ignore_blank_lines
 
     def normalize_line(self, line: str) -> str:
-        """归一化仅用于 diff 判定;结果绝不回写原文。未启用任何归一化时保持原样(含 EOL)。"""
-        if not (self.ignore_all_whitespace or self.ignore_whitespace or self.ignore_case):
+        """归一化仅用于 diff 判定;结果绝不回写原文。未启用任何归一化时保持原样(含 EOL)。
+
+        顺序:eol(去行尾 \\r/\\r\\n/\\n)→ whitespace(all 删全部 / collapse 折叠去首尾)→ case。
+        """
+        if not (self.ignore_all_whitespace or self.ignore_whitespace
+                or self.ignore_case or self.ignore_eol):
             return line
         s = line
         if s.endswith("\r\n"):
@@ -116,5 +121,6 @@ def get_rule(name_or_path: str) -> RuleSet:
             ignore_all_whitespace=bool(data.get("ignoreAllWhitespace", False)),
             ignore_case=bool(data.get("ignoreCase", False)),
             ignore_blank_lines=bool(data.get("ignoreBlankLines", False)),
+            ignore_eol=bool(data.get("ignoreEol", False)),
         )
     raise ValueError(f"未知规则: {name_or_path!r}")

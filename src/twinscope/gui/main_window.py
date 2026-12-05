@@ -732,12 +732,19 @@ class MainWindow(QMainWindow):
         return True
 
     def _session_rules(self) -> RuleSet:
-        """新会话默认忽略规则(选项对话框 FR-14-07;文本与三方会话共用)。"""
+        """新会话默认忽略规则(选项对话框 FR-14-07;文本与三方会话共用)。
+
+        五键全接线(Task 4):空白两 bool + 大小写 + 空行 + 换行符;load_options()
+        每次实时读盘 → 改选项默认值只影响之后新建的会话(快照语义)。
+        """
         defaults = load_options()
         return RuleSet(
             rule_id="session-default",
             ignore_whitespace=bool(defaults["text/ignore_whitespace"]),
+            ignore_all_whitespace=bool(defaults["text/ignore_all_whitespace"]),
             ignore_case=bool(defaults["text/ignore_case"]),
+            ignore_blank_lines=bool(defaults["text/ignore_blank_lines"]),
+            ignore_eol=bool(defaults["text/ignore_eol"]),
         )
 
     # ---- 三方文件比较(Task 10C):TRIPLE 会话,worker 三侧 loader 重读重比 ----

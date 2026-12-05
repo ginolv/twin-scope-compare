@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QDoubleSpinBox,
     QFontComboBox,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -30,7 +31,10 @@ OPTION_DEFAULTS: dict[str, object] = {
     "appearance/wrap": False,
     "appearance/tab_width": 4,
     "text/ignore_whitespace": False,
+    "text/ignore_all_whitespace": False,
     "text/ignore_case": False,
+    "text/ignore_blank_lines": False,
+    "text/ignore_eol": False,
     "folder/default_mode": "binary",
     "folder/tolerance_sec": 2.0,
 }
@@ -39,6 +43,20 @@ _CATEGORIES = ("启动", "外观", "文本视图", "文件夹视图")
 
 _THEME_LABELS = (("system", "跟随系统"), ("light", "浅色"), ("dark", "深色"))
 _TOOLBAR_LABELS = (("icon", "仅图标"), ("icon_text", "图标+文字"), ("text", "仅文字"))
+_WS_MODE_LABELS = (("compare", "不忽略"), ("collapse", "折叠空白"), ("all", "删除全部空白"))
+_WS_MODE_INDEX = {"compare": 0, "collapse": 1, "all": 2}
+
+
+def ws_mode_to_bools(mode: str) -> tuple[bool, bool]:
+    """空白处理三态 → (text/ignore_whitespace, text/ignore_all_whitespace) 两 bool。"""
+    return {"compare": (False, False), "collapse": (True, False), "all": (True, True)}.get(
+        mode, (False, False)
+    )
+
+
+def bools_to_ws_mode(ignore_ws: bool, ignore_all: bool) -> str:
+    """两 bool → 三态;存量脏数据(all=True 且 ws=False)按 all 归位。"""
+    return "all" if ignore_all else ("collapse" if ignore_ws else "compare")
 
 
 class OptionsDialog(QDialog):
@@ -182,14 +200,36 @@ class OptionsDialog(QDialog):
 
     def _build_text_page(self) -> None:
         lay = self._page()
-        self.chk_ws = QCheckBox("新建文本会话默认忽略空白差异")
-        self.chk_case = QCheckBox("新建文本会话默认忽略大小写")
-        self.chk_ws.setChecked(bool(self._options["text/ignore_whitespace"]))
+        # 比较策略组(Task 4):三态空白 combo + 换行符/空行/大小写,均为新建会话默认值
+        grp = QGroupBox("比较策略")
+        glay = QVBoxLayout(grp)
+        h = QHBoxLayout()
+        h.addWidget(QLabel("空白处理"))
+        self.cmb_ws_mode = QComboBox()
+        for k, label in _WS_MODE_LABELS:
+            self.cmb_ws_mode.addItem(label, k)
+        h.addWidget(self.cmb_ws_mode)
+        h.addStretch()
+        glay.addLayout(h)
+        self.chk_eol = QCheckBox("忽略换行符差异")
+        self.chk_blank = QCheckBox("忽略空行")
+        self.chk_case = QCheckBox("忽略大小写")
+        # 初始化控件值(先赋值后连线,构造期不触发预览)
+        self.cmb_ws_mode.setCurrentIndex(_WS_MODE_INDEX[bools_to_ws_mode(
+            bool(self._options["text/ignore_whitespace"]),
+            bool(self._options["text/ignore_all_whitespace"]),
+        )])
+        self.chk_eol.setChecked(bool(self._options["text/ignore_eol"]))
+        self.chk_blank.setChecked(bool(self._options["text/ignore_blank_lines"]))
         self.chk_case.setChecked(bool(self._options["text/ignore_case"]))
-        self.chk_ws.toggled.connect(lambda v: self._set("text/ignore_whitespace", bool(v)))
+        self.cmb_ws_mode.currentIndexChanged.connect(lambda _i: self._set_ws_mode())
+        self.chk_eol.toggled.connect(lambda v: self._set("text/ignore_eol", bool(v)))
+        self.chk_blank.toggled.connect(lambda v: self._set("text/ignore_blank_lines", bool(v)))
         self.chk_case.toggled.connect(lambda v: self._set("text/ignore_case", bool(v)))
-        lay.addWidget(self.chk_ws)
-        lay.addWidget(self.chk_case)
+        glay.addWidget(self.chk_eol)
+        glay.addWidget(self.chk_blank)
+        glay.addWidget(self.chk_case)
+        lay.addWidget(grp)
         # 显示控制(Task 6):空白符号可视化 / 自动换行 / Tab 宽度(即时预览 → 广播)
         self.chk_show_ws = QCheckBox("显示空白字符")
         self.chk_wrap = QCheckBox("自动换行")
@@ -249,6 +289,12 @@ class OptionsDialog(QDialog):
         lay.addStretch()
 
     # ---- 选项存取与预览 ----
+    def _set_ws_mode(self) -> None:
+        """空白处理三态 → 两 bool(与旧 chk_ws 一样不触发即时预览:策略键仅影响新会话)。"""
+        ws, all_ws = ws_mode_to_bools(str(self.cmb_ws_mode.currentData() or "compare"))
+        self._options["text/ignore_whitespace"] = ws
+        self._options["text/ignore_all_whitespace"] = all_ws
+
     def _set(self, key: str, value, preview: bool = False) -> None:
         self._options[key] = value
         if preview and self._on_preview is not None:

@@ -67,6 +67,16 @@ def test_ignore_blank_lines_filters_hunks():
     assert r2.diff_lines == 0  # 被忽略的空行差异不计入统计
 
 
+def test_ignore_eol_crlf_vs_lf_matrix():
+    """Task 4 端到端:CRLF 文件 vs LF 文件——ignore_eol 开 → 判等,关 → 逐行有差。"""
+    crlf, lf = "abc\r\ndef\r\n", "abc\ndef\n"
+    r_on = compare(crlf, lf, RuleSet(rule_id="eol", ignore_eol=True))
+    assert r_on.identical
+    r_off = compare(crlf, lf, RuleSet(rule_id="eol-off"))
+    assert not r_off.identical
+    assert r_off.hunks == [T.Hunk(0, 2, 0, 2)]  # 两行均因行尾 EOL 残留判差(相邻合并)
+
+
 def test_cutoff_fallback_single_hunk():
     opt = T.DiffOptions(max_edit_distance=1)
     r = compare("a\nb\nc\n", "x\ny\nz\n", BUILT_IN["default"], opt)

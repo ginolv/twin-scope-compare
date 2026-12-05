@@ -19,7 +19,10 @@ DEFAULTS = {
     "appearance/wrap": False,
     "appearance/tab_width": 4,
     "text/ignore_whitespace": False,
+    "text/ignore_all_whitespace": False,
     "text/ignore_case": False,
+    "text/ignore_blank_lines": False,
+    "text/ignore_eol": False,
     "folder/default_mode": "binary",
     "folder/tolerance_sec": 2.0,
 }
@@ -53,6 +56,90 @@ def test_set_option_updates_result_options(qapp):
     dlg = OptionsDialog(dict(DEFAULTS))
     dlg.set_option("text/ignore_case", True)
     assert dlg.result_options()["text/ignore_case"] is True
+
+
+# ---- Task 4:文本视图页「比较策略」组(三态空白 combo / eol / 空行 / 大小写) ----
+
+def test_ws_mode_mapping_helpers():
+    """三态 → 两 bool 纯函数映射:compare→双 False / collapse→ws=True / all→双 True。"""
+    from twinscope.gui.options_dialog import bools_to_ws_mode, ws_mode_to_bools
+
+    assert ws_mode_to_bools("compare") == (False, False)
+    assert ws_mode_to_bools("collapse") == (True, False)
+    assert ws_mode_to_bools("all") == (True, True)
+    assert bools_to_ws_mode(False, False) == "compare"
+    assert bools_to_ws_mode(True, False) == "collapse"
+    assert bools_to_ws_mode(True, True) == "all"
+    assert bools_to_ws_mode(False, True) == "all"  # 存量脏数据:all 优先
+
+
+def test_ws_mode_combo_three_state_writes_two_bools(qapp):
+    """combo 切换同步写 text/ignore_whitespace 与 text/ignore_all_whitespace 两键。"""
+    dlg = OptionsDialog(dict(DEFAULTS))
+    assert dlg.cmb_ws_mode.currentIndex() == 0  # 默认「不忽略」
+    dlg.cmb_ws_mode.setCurrentIndex(1)  # 折叠空白
+    assert dlg.result_options()["text/ignore_whitespace"] is True
+    assert dlg.result_options()["text/ignore_all_whitespace"] is False
+    dlg.cmb_ws_mode.setCurrentIndex(2)  # 删除全部空白
+    assert dlg.result_options()["text/ignore_whitespace"] is True
+    assert dlg.result_options()["text/ignore_all_whitespace"] is True
+    dlg.cmb_ws_mode.setCurrentIndex(0)  # 不忽略
+    assert dlg.result_options()["text/ignore_whitespace"] is False
+    assert dlg.result_options()["text/ignore_all_whitespace"] is False
+
+
+def test_ws_mode_combo_initial_state_from_snapshot(qapp):
+    """构造注入的两 bool 还原 combo 三态(all 优先于 collapse)。"""
+    opts_all = dict(DEFAULTS)
+    opts_all["text/ignore_whitespace"] = True
+    opts_all["text/ignore_all_whitespace"] = True
+    assert OptionsDialog(opts_all).cmb_ws_mode.currentIndex() == 2
+    opts_collapse = dict(DEFAULTS)
+    opts_collapse["text/ignore_whitespace"] = True
+    assert OptionsDialog(opts_collapse).cmb_ws_mode.currentIndex() == 1
+
+
+def test_policy_group_checkboxes_wire_option_keys(qapp):
+    """忽略换行符差异 / 忽略空行 checkbox 直接映射新选项键。"""
+    dlg = OptionsDialog(dict(DEFAULTS))
+    dlg.chk_eol.setChecked(True)
+    dlg.chk_blank.setChecked(True)
+    assert dlg.result_options()["text/ignore_eol"] is True
+    assert dlg.result_options()["text/ignore_blank_lines"] is True
+    dlg2 = OptionsDialog(dict(DEFAULTS))
+    dlg2.chk_eol.setChecked(True)
+    dlg2.chk_eol.setChecked(False)
+    assert dlg2.result_options()["text/ignore_eol"] is False
+
+
+def test_session_rules_wires_all_five_policy_keys(qapp):
+    """_session_rules 五键接线(monkeypatched options → RuleSet 字段)。"""
+    s = mw._settings()
+    for k in ("text/ignore_whitespace", "text/ignore_all_whitespace",
+              "text/ignore_case", "text/ignore_blank_lines", "text/ignore_eol"):
+        s.setValue(k, True)
+    w = mw.MainWindow()
+    rules = w._session_rules()
+    assert rules.rule_id == "session-default"
+    assert rules.ignore_whitespace is True
+    assert rules.ignore_all_whitespace is True
+    assert rules.ignore_case is True
+    assert rules.ignore_blank_lines is True
+    assert rules.ignore_eol is True
+
+
+def test_new_text_session_ignore_eol_option(qapp, tmp_path):
+    """端到端:ignore_eol=True 的选项默认值 → CRLF 文件 vs LF 文件判等。"""
+    mw._settings().setValue("text/ignore_eol", True)
+    w = mw.MainWindow()
+    a = tmp_path / "a.txt"
+    a.write_bytes(b"alpha\r\nbeta\r\n")
+    b = tmp_path / "b.txt"
+    b.write_bytes(b"alpha\nbeta\n")
+    w._create_text_session(SideSource.file(str(a)), SideSource.file(str(b)),
+                           kind=SessionKind.TEXT)
+    wait_until(lambda: w._sessions[0].text_view.left.result is not None, qapp)
+    assert w._sessions[0].text_view.left.result.identical
 
 
 def test_instant_preview_applies_toolbar_style(qapp):
