@@ -138,14 +138,14 @@ def test_file_side_nonexistent_path_red_hint_and_ok_disabled(qapp, tmp_path):
     assert dlg._rows["left"]["hint"].styleSheet() == ""
 
 
-# ---- 矩阵 8:入口收敛(新建菜单五项;空白文本/文件对比移除,三方 10C 加入) ----
+# ---- 矩阵 8:入口收敛(新建菜单六项;空白文本/文件对比移除,三方 10C/表格 phase2§5 加入) ----
 
 def test_new_session_menu_four_entries(qapp):
     w = mw.MainWindow()
     file_menu = w.menuBar().actions()[0].menu()
     new_menu = next(a for a in file_menu.actions() if a.menu() is not None).menu()
     acts = [a.text() for a in new_menu.actions()]
-    assert acts == ["文件夹比较", "文件比较", "文本比较", "三方文件比较", "图片比较"]
+    assert acts == ["文件夹比较", "文件比较", "文本比较", "表格比较", "三方文件比较", "图片比较"]
     assert "空白文本" not in acts
     assert "文件对比" not in acts
 

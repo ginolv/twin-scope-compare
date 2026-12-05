@@ -24,6 +24,7 @@ from ..core.diff.triple import diff_triple
 from ..core.image import AlignMode, diff_images
 from ..core.rules.ruleset import BUILT_IN, RuleSet
 from ..core.scan.scanner import FolderScanner
+from ..core.table import TableDiffResult, align_tables, parse_table
 from ..core.types import CompareMode, CompareOptions, DiffOptions
 from .app_icon import build_icon
 from .home import HomeWidget
@@ -34,6 +35,7 @@ from .session import (
     SessionKind,
     SessionView,
     SideSource,
+    TableSession,
     TextCompareSession,
     TripleSession,
     is_rich_route,
@@ -41,6 +43,7 @@ from .session import (
 from .setup_dialogs import (
     FileCompareSetupDialog,
     FolderSetupDialog,
+    TableSetupDialog,
     TextCompareSetupDialog,
     TripleFileSetupDialog,
 )
@@ -231,6 +234,16 @@ class MainWindow(QMainWindow):
             if dlg.exec() == TextCompareSetupDialog.DialogCode.Accepted:
                 l_src, r_src = dlg.sources()
                 self._create_text_session(l_src, r_src, kind=SessionKind.TEXT_COMPARE)
+        elif key == "table":  # 表格比较(phase2 §5):双文件 setup
+            dlg = TableSetupDialog(self)
+            if dlg.exec() == TableSetupDialog.DialogCode.Accepted:
+                self._create_table_session({
+                    "l": dlg.left_path,
+                    "r": dlg.right_path,
+                    "delimiter": dlg.delimiter,
+                    "mode": dlg.mode,
+                    "key_col": dlg.key_col,
+                })
         elif key == "triple":  # 三方文件比较(10C):三路径 setup
             dlg = TripleFileSetupDialog(self)
             if dlg.exec() == TripleFileSetupDialog.DialogCode.Accepted:
@@ -315,6 +328,9 @@ class MainWindow(QMainWindow):
         act_ntc = QAction("文本比较", self)
         act_ntc.triggered.connect(lambda: self._on_card("compare"))
         m_new.addAction(act_ntc)
+        act_ntb = QAction("表格比较", self)  # 表格比较(phase2 §5)
+        act_ntb.triggered.connect(lambda: self._on_card("table"))
+        m_new.addAction(act_ntb)
         act_ntr = QAction("三方文件比较", self)
         act_ntr.triggered.connect(lambda: self._on_card("triple"))
         m_new.addAction(act_ntr)
@@ -740,6 +756,77 @@ class MainWindow(QMainWindow):
                 f"右栏 {len(result.hunks_c)} 个差异块"
             )
 
+    # ---- 表格比较(phase2 §5):TABLE 会话,worker 双表解析对齐 ----
+    def _create_table_session(self, params: dict) -> None:
+        l, r = str(params.get("l", "")), str(params.get("r", ""))
+        for label, p in (("左侧", l), ("右侧", r)):
+            if not os.path.isfile(p):
+                self.statusBar().showMessage(f"{label}文件不存在:{p}")
+                return
+        if not self._table_big_file_confirm(l, r):
+            return
+        params = dict(params)
+        params["title"] = self._title_for(SessionKind.TABLE, "表格比较")
+        session = TableSession(self._colors, params)
+        self._add_session(session)
+        session.rerunRequested.emit()  # 创建即比较(与文件比较一致)
+
+    def _run_table_session(self, session: TableSession) -> None:
+        p = session.params
+        l, r = str(p.get("l", "")), str(p.get("r", ""))
+        delimiter, mode = str(p.get("delimiter", ",")), str(p.get("mode", "row"))
+        key_col = int(p.get("key_col", 0))
+        self._worker_cleanup()
+        self._generation += 1
+        gen = self._generation
+        # recents 规则(申报):表格会话不进最近列表 —— 无 recents 键,重开经首页卡片/新建菜单
+        worker = Worker(
+            lambda token, progress: self._table_task(l, r, delimiter, mode, key_col, token)
+        )
+        worker.progressed.connect(lambda d, t, m: self.statusBar().showMessage(m))
+        worker.done.connect(lambda res, g=gen, s=session: self._table_done(res, g, s))
+        worker.failed.connect(lambda m, g=gen, s=session: self._table_failed(m, g, s))
+        worker.was_cancelled.connect(lambda: self.statusBar().showMessage("已取消"))
+        self._worker = worker
+        self.statusBar().showMessage("正在比较…")
+        worker.start()
+
+    @staticmethod
+    def _table_task(
+        l: str, r: str, delimiter: str, mode: str, key_col: int, token
+    ) -> TableDiffResult:
+        ta = parse_table(l, delimiter, None, token)  # encoding=None → loader 同源探测
+        tb = parse_table(r, delimiter, None, token)
+        return align_tables(ta, tb, mode, key_col)
+
+    def _table_done(self, result: TableDiffResult, gen: int, session: TableSession) -> None:
+        if gen != self._generation or session not in self._sessions:
+            return
+        session.set_result(result)
+        if result.total_rows == result.same:
+            self.statusBar().showMessage("两个表格相同")
+        else:
+            self.statusBar().showMessage(
+                f"完成:相同 {result.same} · 新增 {result.added}"
+                f" · 删除 {result.removed} · 变更 {result.changed} 行"
+            )
+
+    def _table_failed(self, msg: str, gen: int, session: TableSession) -> None:
+        if gen != self._generation or session not in self._sessions:
+            return
+        self._show_error("表格比较失败", msg)
+
+    def _table_big_file_confirm(self, l: str, r: str) -> bool:
+        """大表确认:表字节 >50MB 走 _big_file_confirm 同款确认(表格无 loader opt → 返回 bool)。"""
+        cap = 50 * 1024 * 1024
+        over = [p for p in (l, r) if os.path.getsize(p) > cap]
+        if not over:
+            return True
+        ans = QMessageBox.question(
+            self, "大文件确认", f"{len(over)} 个文件超过 {cap // (1024 * 1024)} MB,继续比较吗?"
+        )
+        return ans == QMessageBox.StandardButton.Yes
+
     def _big_file_confirm(self, *sources: tuple) -> DiffOptions | None:
         """大文件确认;10C 起接受任意数量来源(三方逐侧检查)。"""
         opt = DiffOptions()
@@ -892,6 +979,8 @@ class MainWindow(QMainWindow):
             self._run_triple_session(view)
         elif isinstance(view, ImageSessionView) and view.params is not None:
             self._run_image_session(view)
+        elif isinstance(view, TableSession):
+            self._run_table_session(view)
 
     def _on_text_side_dropped(self, session: TextCompareSession, side: str, path: str) -> None:
         """拖放换侧(Task 9/10A):来源已由 handle_drop 更新;富视图由 worker 重比。"""
@@ -1015,6 +1104,9 @@ class MainWindow(QMainWindow):
             return
         if isinstance(cur, TripleSession):
             cur.reload(side)  # 三方会话(10C):忽略 side,三侧经 worker 全部重读
+            return
+        if isinstance(cur, TableSession):
+            cur.reload(side)  # 表格会话(phase2 §5):忽略 side,双侧重读重比
 
     def _install_shortcuts(self) -> None:
         from PySide6.QtGui import QKeySequence, QShortcut

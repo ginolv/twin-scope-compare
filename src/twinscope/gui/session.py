@@ -32,6 +32,7 @@ class SessionKind(Enum):
     TEXT_COMPARE = "text_compare"  # 文本比较:每侧来源三选一(文件/粘贴板/空白)
     IMAGE = "image"
     TRIPLE = "triple"  # 三方文件比较:三个真实文件,左=基准(10C)
+    TABLE = "table"  # 表格比较:CSV/TSV 双文件(phase2 §5)
 
 
 class SideSource(NamedTuple):
@@ -657,3 +658,44 @@ class TripleSession(SessionView):
     def reload(self, side: str = "both") -> None:
         """三方重载:无单侧语义,三侧 file 来源一律经 worker 重读重比。"""
         self.rerunRequested.emit()
+
+
+class TableSession(SessionView):
+    """表格比较会话(TABLE,phase2 §5):params = l/r/delimiter/mode/key_col(+title)。
+
+    两侧均为真实 CSV/TSV 文件,worker 重读重比(F5 = 双侧重读重比,side 参数忽略);
+    无差异导航(can_diff_nav=False)、无过滤、无拖放(入口仅首页卡片/新建菜单);
+    recents 不进(申报:表格无 recents 键);cleanup 无(scratch 不涉及)。
+    """
+
+    can_diff_nav = False
+    can_reload = True
+
+    def __init__(self, colors: ViewColors, params: dict) -> None:
+        super().__init__(SessionKind.TABLE, params.get("title", "表格比较"))
+        self._colors = colors
+        self.params = dict(params)
+        self.table_view = None
+        self._build()
+        self.setAcceptDrops(False)  # 表格会话不支持拖放(与文本/文件夹会话不同)
+
+    def _build(self) -> None:
+        from .table_view import TableCompareView
+
+        self.table_view = TableCompareView(self._colors, self)
+        self.table_view.status_message.connect(self.statusMessage)
+        lay = self.layout() or QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.table_view)
+
+    def set_result(self, result) -> None:
+        if self.table_view is not None:
+            self.table_view.set_result(result)
+
+    def reload(self, side: str = "both") -> None:
+        """双侧重读重比:worker 经 parse_table 重读文件,side 参数忽略。"""
+        self.rerunRequested.emit()
+
+    def set_font(self, family: str, size: int) -> None:
+        if self.table_view is not None:
+            self.table_view.set_font(family, size)

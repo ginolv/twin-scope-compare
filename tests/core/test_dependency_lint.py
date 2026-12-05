@@ -57,7 +57,7 @@ def test_core_third_party_allowlist():
                 continue
             if top in ("os", "sys", "re", "json", "hashlib", "threading", "time",
                        "dataclasses", "enum", "typing", "codecs", "collections",
-                       "pathlib", "io", "math", "shutil", "tempfile", "uuid"):
+                       "pathlib", "io", "math", "shutil", "tempfile", "uuid", "csv"):
                 continue
             if top not in allowed:
                 bad.append(f"{py.name}: {mod}")
