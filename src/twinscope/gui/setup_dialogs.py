@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import os
+
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -136,11 +138,14 @@ class TextCompareSetupDialog(QDialog):
             wl.addWidget(row)
             clip_label = QLabel("")
             wl.addWidget(clip_label)
+            hint = QLabel("")
+            wl.addWidget(hint)
             self._rows[side] = {
                 "mode": mode,
                 "combo": combo,
                 "row": row,
                 "clip_label": clip_label,
+                "hint": hint,
             }
             sides.addWidget(wrap)
         v.addLayout(sides)
@@ -172,16 +177,33 @@ class TextCompareSetupDialog(QDialog):
         self._on_mode_changed(side, idx)
 
     def refresh_state(self) -> None:
-        """联动:文件 → 显示路径行;粘贴板 → 显示字符数预览;空白 → 两者皆隐。"""
+        """联动与即时校验(矩阵 5):文件 → 路径行 + 存在性校验;粘贴板 → 字符数预览
+        + 空剪贴板红字;空白 → 无需输入。任一侧无效 → 红字提示并禁用确定。"""
         from PySide6.QtWidgets import QApplication
 
         clip_text = QApplication.clipboard().text()
+        all_valid = True
         for side in ("left", "right"):
             mode = self._modes[side]
             self._rows[side]["row"].setVisible(mode == "file")
             self._rows[side]["clip_label"].setVisible(mode == "clipboard")
+            hint = self._rows[side]["hint"]
+            red = False
+            msg = ""
             if mode == "clipboard":
                 self._rows[side]["clip_label"].setText(f"剪贴板:{len(clip_text)} 字符")
+                if not clip_text:  # 空剪贴板侧不可比较(沿用一期交互)
+                    msg, red = "剪贴板为空——该侧将不可比较", True
+            elif mode == "file":
+                p = self._rows[side]["combo"].currentText().strip()
+                if not p:
+                    msg, red = "未选择文件", True
+                elif not os.path.isfile(p):
+                    msg, red = f"文件不存在:{p}", True
+            hint.setText(msg)
+            hint.setStyleSheet("color: #d32f2f;" if red else "")
+            all_valid = all_valid and not red
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(all_valid)
 
     # ---- 结果 ----
     def sources(self) -> tuple[SideSource, SideSource]:
