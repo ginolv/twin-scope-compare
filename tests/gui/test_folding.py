@@ -214,6 +214,55 @@ def test_fold_click_toggles_both_panes(qapp):
     assert v._visible_items() == [0, (1, 6), 6, (7, 13), 13]
 
 
+# ---- 视图级:投影刷新清选区(选区存于可见项域,索引随投影失效) ----
+
+def test_projection_refresh_clears_stale_selection(qapp):
+    v = _view()
+    v.show()
+    res = _foldable_result()
+    v.set_result(res)
+    v.attach_fold(FoldController([]))
+    v.apply_folding(build_fold_segments(res.mapping, 3), res.total_rows)
+    v.expand_all()  # 全量可见项 0..13
+    v.left.select_rows(1, 2)  # 选在全同段 (1,6) 内
+    assert v.left.selection() == (1, 2)
+    assert v.left.copy_selection() == "m0\nm1"
+    v.collapse_all()  # 投影收缩 → 可见域选区整体失效
+    assert v.left.selection() is None
+    assert v.left.copy_selection() == ""  # 不得按陈旧索引复制
+
+
+def test_fold_toggle_before_selection_invalidates_selection(qapp):
+    """收拢选区之前的段 → 陈旧可见索引指向别的行,必须清选区而非复制错内容。"""
+    v = _view()
+    v.show()
+    res = _foldable_result()
+    v.set_result(res)
+    v.attach_fold(FoldController([]))
+    v.apply_folding(build_fold_segments(res.mapping, 3), res.total_rows)
+    v.expand_all()
+    v.left.select_rows(7, 8)  # 段 (1,6) 之后的屏行 n0/n1
+    assert v.left.copy_selection() == "n0\nn1"
+    v.left.fold_clicked.emit(1)  # 折叠条点击收拢选区之前的段 → 投影整体前移
+    assert v.left.selection() is None
+    assert v.left.copy_selection() == ""
+
+
+# ---- 视图级:恒等快速路径(未接投影 = 零分配,spec §5.3 大文件不卡) ----
+
+def test_identity_path_short_circuit(qapp):
+    tv = DiffTextView("left", view_colors("light"))
+    tv.resize(400, 300)
+    tv.show()
+    tv.set_result(_foldable_result())  # 未接投影 → 恒等路径
+    assert tv.visible_count() == 14  # 计数 = total,不物化列表
+    assert tv.row_to_visible_index(9) == 9  # 逻辑行 → 可见索引 = 恒等
+    assert tv.visible_index_to_row(9) == 9  # 可见索引 → 逻辑行 = 恒等
+    assert tv._visible_seq() == range(14)  # 恒等序列(range),非 list(range(total))
+    assert not isinstance(tv._visible_seq(), list)
+    assert tv.grab() and not tv.grab().isNull()  # 绘制路径直接吃恒等序列无异常
+
+
 # ---- 会话级:应用折叠 / 导航自动展开 / 重算重放 ----
 
 def test_session_apply_fold_on_result(qapp, tmp_path):

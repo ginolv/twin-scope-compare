@@ -1,6 +1,8 @@
 """自绘只读文本比较视图:QAbstractScrollArea + QPainter 按视口绘制(spec §5.3)。"""
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from PySide6.QtCore import QPoint, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter
 from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QHBoxLayout, QWidget
@@ -141,31 +143,46 @@ class DiffTextView(QAbstractScrollArea):
 
     def refresh_projection(self) -> None:
         """投影内容变化(折叠/展开/重算)后:重排滚动范围并重绘(保持滚动位)。"""
+        self._sel = None  # 选区存于可见项域,投影收缩/前移后旧索引指向别的行 → 失效
         self._relayout_scroll()
         self.viewport().update()
 
     def _relayout_scroll(self) -> None:
-        n = len(self._visible())
-        self.verticalScrollBar().setRange(0, max(0, n - 1))
+        self.verticalScrollBar().setRange(0, max(0, self.visible_count() - 1))
 
-    def _visible(self) -> list[int | FoldSeg]:
-        """可见项列表;未接投影(或投影未就绪)→ 全量屏行(旧行为)。"""
+    # ---- 可见项来源:恒等快速路径(spec §5.3:逐帧路径零列表分配) ----
+    def _projection(self) -> list[int | FoldSeg] | None:
+        """投影可见项;未接投影(或投影未就绪)→ None(恒等旧行为)。"""
         if self._visible_provider is not None:
             items = self._visible_provider()
             if items is not None:
                 return items
-        total = self._result.total_rows if self._result else 0
-        return list(range(total))
+        return None
+
+    def _total(self) -> int:
+        """恒等路径的可见项总数(= 逻辑屏行总数)。"""
+        return self._result.total_rows if self._result else 0
+
+    def _visible_seq(self) -> Sequence[int | FoldSeg]:
+        """绘制/复制/命中的可见项序列;恒等路径返回 range(零分配,不物化列表)。"""
+        items = self._projection()
+        return items if items is not None else range(self._total())
 
     def visible_items(self) -> list[int | FoldSeg]:
-        return self._visible()
+        """可见项列表快照(仅显式调用方;逐帧路径请走 _visible_seq/换算助手)。"""
+        items = self._projection()
+        return items if items is not None else list(range(self._total()))
 
     def visible_count(self) -> int:
-        return len(self._visible())
+        items = self._projection()
+        return len(items) if items is not None else self._total()
 
     def row_to_visible_index(self, row: int) -> int:
         """逻辑屏行 → 可见项索引(二分);行落在折叠段内 → 该折叠条项索引。"""
-        items = self._visible()
+        items = self._projection()
+        if items is None:  # 恒等:逻辑行即可见索引(夹取,与全量二分同语义)
+            total = self._total()
+            return max(0, min(row, total - 1)) if total else 0
         lo, hi = 0, len(items)
         while lo < hi:
             mid = (lo + hi) // 2
@@ -179,7 +196,10 @@ class DiffTextView(QAbstractScrollArea):
 
     def visible_index_to_row(self, vi: int) -> int:
         """可见项索引 → 逻辑屏行(折叠条项 → 段起点锚行)。"""
-        items = self._visible()
+        items = self._projection()
+        if items is None:  # 恒等:可见索引即逻辑行
+            total = self._total()
+            return max(0, min(vi, total - 1)) if total else 0
         if not items:
             return 0
         vi = max(0, min(vi, len(items) - 1))
@@ -215,7 +235,7 @@ class DiffTextView(QAbstractScrollArea):
     def _vis_index_at_y(self, y: int) -> int:
         """y 像素 → 可见项索引(视口顶可见项索引 + 行偏移,夹取到可见范围)。"""
         sb = self.verticalScrollBar()
-        n = len(self._visible())
+        n = self.visible_count()
         if n == 0:
             return 0
         return max(0, min(sb.value() + y // self._lh, n - 1))
@@ -244,7 +264,7 @@ class DiffTextView(QAbstractScrollArea):
             return ""
         a, b = self.selection()
         r = self._result
-        items = self._visible()
+        items = self._visible_seq()
         out: list[str] = []
         for vi in range(max(0, a), min(b, len(items) - 1) + 1):
             item = items[vi]
@@ -301,7 +321,7 @@ class DiffTextView(QAbstractScrollArea):
     # ---- 鼠标 ----
     def mousePressEvent(self, ev) -> None:
         if ev.button() == Qt.MouseButton.LeftButton:
-            items = self._visible()
+            items = self._visible_seq()
             if not items:
                 return
             item = items[self._vis_index_at_y(ev.position().toPoint().y())]
@@ -334,7 +354,7 @@ class DiffTextView(QAbstractScrollArea):
         c = self._colors
         fm = self._metrics
         lh = self._lh
-        items = self._visible()
+        items = self._visible_seq()  # 恒等路径 = range,零分配(spec §5.3)
         first = self.first_row
         vis = self.visible_rows() + 1
         n = len(items)
