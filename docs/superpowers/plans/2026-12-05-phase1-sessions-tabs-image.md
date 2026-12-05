@@ -3481,3 +3481,52 @@ git commit -m "docs: README 一期能力更新与端到端冒烟扩展"
 - **占位符扫描**:无 TBD;所有代码为终版(草稿/说明型双版本已清除);Task 4 的 `_image_task` 签名与 `_run_image_session` 调用一致(均含 allow_large)。
 - **类型一致性**:`SessionView(kind, title)`/信号名(statusMessage/rerunRequested/openTextCompare)、`TextSession.params` 四元组 `(l_src, r_src, opt, rules)`(Task 10 起;T2–T9 为三元 —— Task 10 明确写了扩展与解包调整)、`load_image_array(path, token=None, allow_large=False)`、`diff_images(a, b, tolerance, align)` 各消费点一致。
 
+### Task 10A: 会话模型统一——文件比较/文本比较语义修订
+
+**依据(绑定契约,必读):** `docs/superpowers/specs/2026-12-05-phase1b-session-model-amendment.md`
+用户澄清:文件比较 = 两侧均真实文件;文本比较 = 每侧来源三选一(文件/粘贴板/空白)。已确认决策:按来源自动选渲染;入口三卡统一(空白文本/文件对比入口移除);粘贴板侧可编辑。
+
+**Files:**
+- Modify: `src/twinscope/gui/session.py`(SessionKind 重构/来源参数/渲染路由)
+- Modify: `src/twinscope/gui/setup_dialogs.py`(文本比较三源 setup)
+- Modify: `src/twinscope/gui/main_window.py`(入口收敛/创建与渲染路由/recents 规则/重载/拖放接线)
+- Modify: `src/twinscope/gui/blank_text_view.py`(泛化为编辑器视图:只读/预填侧)
+- Modify: `src/twinscope/gui/home.py`(三卡文案)
+- Modify: `src/twinscope/gui/drops.py` 及会话拖放适配
+- Modify(保留): `src/twinscope/app/scratch.py`
+- Tests: `tests/gui/` 迁移重写(test_blank_text.py / test_clip_dialog.py / test_drops.py / 会话冒烟),新增 `tests/gui/test_text_compare_sources.py`
+
+**Interfaces(绑定,实现时以现实代码为准,冲突需申报):**
+- `SessionKind`: FOLDER / TEXT(=文件比较,两侧真实文件,含下钻会话) / TEXT_COMPARE(通用三源) / IMAGE;**BLANK_TEXT 与 FILE_CLIP 移除**
+- `SideSource`: kind ∈ {file, clipboard, blank};file→path;clipboard→接受时快照文本;blank→scratch 路径
+- `TextCompareSession(l: SideSource, r: SideSource)`;渲染路由纯函数 `is_rich = l.kind == "file" and r.kind == "file"`
+- 编辑器视图载荷 `(editable: bool, initial_text: str)`:文件侧 (False, 内容);clipboard/blank (True, 文本|"")
+- recents:仅 TEXT(双文件)与 TEXT_COMPARE 双 file 来源 push_recent;含 clipboard/blank 不进
+
+**行为矩阵(每项须有测试):**
+1. TEXT_COMPARE 双文件 → 富视图(TextCompareView)
+2. file+clipboard → 编辑器视图;左只读预填/右可编辑预填;编辑右 → 防抖后高亮更新
+3. blank+blank → 双侧可编辑(原空白文本行为保持)
+4. file+blank → 左只读预填/右空白可编辑
+5. setup:空剪贴板侧红字+禁用确定(迁移自 T6);文件侧路径不存在 → 红字+禁用(新增)
+6. F5:file 侧重读(loader 护栏);clipboard 侧重取剪贴板**替换编辑器内容**(编辑丢失=重置);blank 侧 no-op;Shift+F5/Ctrl+F5 单侧语义保持
+7. 拖放:TEXT_COMPARE 拖文件到半区 → 确认「切换该侧来源为文件?」→ 是 → 该侧变 file 来源重比较;TEXT(文件比较)拖文件 → 现行重载行为;首页矩阵不变(文件+文件→文件比较)
+8. 入口:三卡文案(文件夹比较/文件比较/文本比较);新建菜单四项(文件夹/文件/文本/图片);空白文本与文件对比入口移除
+9. scratch:blank 侧临时文件会话关闭清理;失败仅状态栏提示
+10. 下钻:文件夹双击 → TEXT(文件比较)新 tab 富视图,原会话保留(**T2 核心回归不得弱化**)
+
+**步骤(TDD,每步红→绿;2-3 个逻辑 commit 按仓库风格):**
+1. 路由纯函数+SideSource/SessionKind 新测试先行 → session.py 重构
+2. 三源 setup 对话框(含两处红字禁用校验)
+3. 编辑器视图泛化(只读/预填/防抖高亮保持)
+4. main_window 路由+入口收敛+recents 规则
+5. 重载/拖放适配
+6. 测试迁移清理(旧类型测试合并重写,不弱化断言)+全套件绿+手工冒烟(四来源组合/下钻/拖放/重载)
+
+**约束:**
+- `.venv/Scripts/python.exe -m pytest`;offscreen;conftest 已 autouse 隔离 QSettings(勿破坏)
+- 富视图路径行为与现 TEXT 会话完全一致;能力位联动(can_diff_nav 等)按会话类型正确
+- ruff clean 触碰文件;预存问题不动;PySide6 6.12 API 冲突→探针适配+申报
+- 现实代码与 brief 冲突时以现实接口为准+申报偏离
+
+**报告:** `.superpowers/sdd/task-10a-report.md`(完整:RED→GREEN 证据/命令/计数/偏离/自评/冒烟)
