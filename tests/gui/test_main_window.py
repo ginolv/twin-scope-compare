@@ -264,7 +264,8 @@ def test_removed_session_callbacks_ignored(qapp, tmp_path, monkeypatch):
     w.statusBar().showMessage("哨兵")  # 建会话本身合法刷过「正在比较…」,重置哨兵
     gen = w._generation
     w._sessions.remove(ts)  # 会话已移除,代数未变
-    w._text_done(compare("x\n", "y\n", BUILT_IN["default"]), gen, ts)  # done → 忽略
+    # Task 3 起 worker 携带 (result, 左文, 右文, 左编码, 右编码);会话移除 → 忽略
+    w._text_done((compare("x\n", "y\n", BUILT_IN["default"]), "x\n", "y\n", "utf-8", "utf-8"), gen, ts)
     assert ts.text_view.left.result is None
     assert w.statusBar().currentMessage() == "哨兵"
     w._text_failed("boom", gen, ts)  # failed → 忽略(不弹错、不改状态栏)

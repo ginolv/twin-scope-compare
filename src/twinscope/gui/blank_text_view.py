@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -29,6 +29,8 @@ from .theme import ViewColors, theme_name_of
 
 
 class TextEditorView(SessionView):
+    dirtyChanged = Signal(bool)  # 脏状态翻转时发(Task 3:主窗经会话层刷新 ● 标题)
+
     def __init__(
         self,
         colors: ViewColors,
@@ -90,6 +92,10 @@ class TextEditorView(SessionView):
         self._debounce.timeout.connect(self._recompute)
         self.left_edit.textChanged.connect(self._debounce.start)
         self.right_edit.textChanged.connect(self._debounce.start)
+        # 脏跟踪(Task 3):任何 textChanged → 脏;构造期预填在接线前完成,不触发
+        self._dirty = False
+        self.left_edit.textChanged.connect(self._mark_dirty)
+        self.right_edit.textChanged.connect(self._mark_dirty)
         if left_payload[1] or right_payload[1]:
             self._recompute()  # 预填即算;双空白保持「键入后自动比较」初值
 
@@ -99,6 +105,26 @@ class TextEditorView(SessionView):
         if editable is not None:
             edit.setReadOnly(not editable)
         edit.setPlainText(text)
+
+    # ---- 脏跟踪(Task 3:未保存修改的拦截与 ● 标题依据) ----
+    def _mark_dirty(self) -> None:
+        if not self._dirty:
+            self._dirty = True
+            self.dirtyChanged.emit(True)
+
+    @property
+    def is_dirty(self) -> bool:
+        return self._dirty
+
+    def mark_clean(self) -> None:
+        """主窗确认「放弃」后调用;仅翻转时发 dirtyChanged(False)。"""
+        if self._dirty:
+            self._dirty = False
+            self.dirtyChanged.emit(False)
+
+    def texts(self) -> tuple[str, str]:
+        """两侧当前文本(Task 4 保存用)。"""
+        return self.left_edit.toPlainText(), self.right_edit.toPlainText()
 
     # ---- 语法高亮(Task 2:语言由会话层注入;开关即时生效) ----
     def set_side_language(self, side: str, lang: str | None) -> None:

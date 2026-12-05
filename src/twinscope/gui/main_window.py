@@ -157,6 +157,8 @@ class MainWindow(QMainWindow):
     def _close_session(self, index: int) -> None:
         w = self.tabs.widget(index)
         if isinstance(w, SessionView):
+            if getattr(w, "is_dirty", False) and not self._confirm_discard(w):
+                return  # 未保存修改且用户取消 → 不关闭
             w.cleanup()
             self._sessions.remove(w)
         self.tabs.removeTab(index)
@@ -167,6 +169,8 @@ class MainWindow(QMainWindow):
     def _wire_session(self, view: SessionView) -> None:
         view.statusMessage.connect(lambda m: self.statusBar().showMessage(m))
         view.rerunRequested.connect(lambda v=view: self._rerun_session(v))
+        if isinstance(view, TextCompareSession):
+            view.dirtyChanged.connect(lambda _d, v=view: self._refresh_tab_title(v))
         if isinstance(view, FolderSession):
             view.openTextCompare.connect(lambda l, r: self._create_text_session(
                 SideSource.file(l), SideSource.file(r),
@@ -188,6 +192,9 @@ class MainWindow(QMainWindow):
         self.act_prev_diff.setEnabled(bool(cur and cur.can_diff_nav))
         self.act_next_diff.setEnabled(bool(cur and cur.can_diff_nav))
         self.act_reload.setEnabled(bool(cur and cur.can_reload))
+        can_edit = isinstance(cur, TextCompareSession) and cur.is_rich  # Task 3
+        self.act_edit.setEnabled(can_edit)
+        self.act_edit.setText("退出编辑" if can_edit and cur.is_editing else "编辑")
         is_folder = bool(cur and cur.can_filter)
         # 程序化同步期间阻断 toggled:避免回写 _apply_filter_menu 造成多余重过滤
         for i, act in enumerate(self._filter_actions):
@@ -341,6 +348,12 @@ class MainWindow(QMainWindow):
         m_reload_side.addAction(act_rl)
         m_reload_side.addAction(act_rr)
 
+        # 编辑模式开关(Task 3):富路由文本会话可用;文本随状态切换 编辑↔退出编辑;
+        # 同一 QAction 同时挂视图菜单与工具栏(_build_toolbar 追加),F4 走 _install_shortcuts
+        self.act_edit = QAction("编辑", self)
+        self.act_edit.triggered.connect(self._toggle_edit_mode)
+        m_view.addAction(self.act_edit)
+
         m_filter = m_view.addMenu("过滤")
         self._filter_actions: list[QAction] = []
         for label, name in (
@@ -366,6 +379,7 @@ class MainWindow(QMainWindow):
         self.act_compare = QAction("比较", self)
         self.act_compare.triggered.connect(self._run_current_compare)
         tb.addAction(self.act_compare)
+        tb.addAction(self.act_edit)  # 编辑模式(Task 3):与视图菜单共用同一 QAction
         self.act_prev_diff = QAction("上一个差异", self)
         self.act_prev_diff.triggered.connect(self._prev_diff)
         self.act_next_diff = QAction("下一个差异", self)
@@ -697,14 +711,18 @@ class MainWindow(QMainWindow):
         worker.start()
 
     @staticmethod
-    def _text_task(l_src: SideSource, r_src: SideSource, opt: DiffOptions, rules, token) -> object:
+    def _text_task(l_src: SideSource, r_src: SideSource, opt: DiffOptions, rules, token) -> tuple:
+        """比较并随结果携带两侧原文与编码(Task 3 契约扩展:编辑态文本缓存/Task 4 保存)。"""
         lt = load_text_side(l_src.value, opt, token) if l_src.kind == "file" else (l_src.value or "", "clipboard")
         rt = load_text_side(r_src.value, opt, token) if r_src.kind == "file" else (r_src.value or "", "clipboard")
-        return compare(lt[0], rt[0], rules, opt, token)
+        return compare(lt[0], rt[0], rules, opt, token), lt[0], rt[0], lt[1], rt[1]
 
-    def _text_done(self, result, gen: int, session: TextCompareSession) -> None:
+    def _text_done(self, payload, gen: int, session: TextCompareSession) -> None:
         if gen != self._generation or session not in self._sessions:
             return
+        result, l_text, r_text, l_enc, r_enc = payload
+        session._text_cache = {"left": l_text, "right": r_text}  # 编辑态原文缓存(Task 3)
+        session._encodings = {"left": l_enc, "right": r_enc}  # Task 4 另存为用
         session.set_result(result)
         if result.identical:
             self.statusBar().showMessage("两个文件相同")
@@ -822,6 +840,45 @@ class MainWindow(QMainWindow):
         )
         return ans == QMessageBox.StandardButton.Yes
 
+    # ---- 编辑模式(Task 3:F4/工具栏/视图菜单开关 + 未保存拦截 + ● 标题) ----
+    def _toggle_edit_mode(self) -> None:
+        s = self._current_session()
+        if not isinstance(s, TextCompareSession) or not s.is_rich:
+            return
+        if not s.is_editing:
+            s.set_view_mode("editing")  # 进入编辑:直接切,全部侧解锁
+        elif self._confirm_discard(s):
+            s.mark_clean()
+            s.set_view_mode("browse")
+            self._rerun_session(s)  # 回浏览态按当前磁盘/来源重比刷新
+        self._update_action_context()
+        self._refresh_tab_title(s)
+
+    def _confirm_discard(self, session: SessionView) -> bool:
+        """未保存修改确认:True=放弃修改继续(False=取消)。
+
+        规格为三选(保存并继续/放弃修改/取消);「保存并继续」依赖 Task 4 的
+        _save_current,本任务先提供 放弃/取消 两键,Task 4 落地时补 Save 分支。
+        """
+        if not getattr(session, "is_dirty", False):
+            return True
+        ans = QMessageBox.question(
+            self, "未保存的修改", "有未保存的修改,放弃修改并继续吗?",
+            QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        return ans == QMessageBox.StandardButton.Discard
+
+    def _refresh_tab_title(self, session: SessionView) -> None:
+        """dirty 会话标题加 ● 前缀;干净还原(编辑器视图脏翻转时经 dirtyChanged 驱动)。"""
+        idx = self.tabs.indexOf(session)
+        if idx < 0:
+            return
+        title = session.title
+        if getattr(session, "is_dirty", False):
+            title = f"● {title}"
+        self.tabs.setTabText(idx, title)
+
     def _reload_current(self, side: str) -> None:
         cur = self._current_session()
         if cur is None or not cur.can_reload:
@@ -844,6 +901,7 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("F5"), self, lambda: self._reload_current("both"))
         QShortcut(QKeySequence("Shift+F5"), self, lambda: self._reload_current("left"))
         QShortcut(QKeySequence("Ctrl+F5"), self, lambda: self._reload_current("right"))
+        QShortcut(QKeySequence("F4"), self, self._toggle_edit_mode)  # 编辑模式开关(Task 3)
 
     def _show_error(self, title: str, msg: str) -> None:
         QMessageBox.critical(self, title, msg)

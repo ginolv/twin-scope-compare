@@ -193,7 +193,13 @@ class TextCompareSession(SessionView):
     渲染路由 is_rich_route:双 file → TextCompareView(worker 重比,支持差异导航);
     任一侧 clipboard/blank → TextEditorView(视图内 300ms 防抖实时 diff)。
     blank 侧背后是 scratch 临时文件,由本会话持有并在关闭/该侧换源时清理。
+
+    编辑模式状态机(Task 3):view_mode ∈ {browse, editing}。富路由会话可经主窗
+    (F4/工具栏)切入 editing:重建 TextEditorView 且全部侧解锁;回 browse 时主窗
+    立即重比刷新。脏跟踪委托当前 TextEditorView(dirtyChanged 翻转时转发)。
     """
+
+    dirtyChanged = Signal(bool)  # 编辑器视图脏状态翻转(主窗据此刷新 ● 标题)
 
     def __init__(
         self,
@@ -217,6 +223,12 @@ class TextCompareSession(SessionView):
         # 语法高亮(Task 2):开关默认开;_hl_lang 为富视图统一语言(取左,见 _apply_languages)
         self._hl_on = True
         self._hl_lang: str | None = None
+        # 编辑模式状态机(Task 3):browse(默认)/editing(仅富路由会话经主窗切换)
+        self.view_mode = "browse"
+        # 两侧原文缓存(worker done 由主窗回填;进编辑态缺失时 _read_file 兜底)
+        self._text_cache: dict[str, str] = {}
+        # 各侧装载编码(_text_done 回填;Task 4 另存为用)
+        self._encodings: dict[str, str] = {}
         # blank 侧 scratch 目录(按侧记;blank 的 value 即 scratch 文件路径)
         self._scratch_dirs: dict[str, str] = {}
         for side, src in (("left", l_src), ("right", r_src)):
@@ -245,7 +257,7 @@ class TextCompareSession(SessionView):
         # 编辑器视图:含 file/clipboard 侧才有重载语义(双空白 = 内容即所见)
         return any(s.kind in ("file", "clipboard") for s in (self.l_src, self.r_src))
 
-    def _build_view(self) -> None:
+    def _build_view(self, editing: bool = False, payloads: dict | None = None) -> None:
         lay = self.layout()
         if lay is None:
             lay = QVBoxLayout(self)
@@ -254,7 +266,7 @@ class TextCompareSession(SessionView):
         if old is not None:
             lay.removeWidget(old)
             old.deleteLater()
-        if self.is_rich:
+        if self.is_rich and not editing:
             self.editor_view = None
             self.text_view = TextCompareView(self._colors, self)
             self.text_view.status_message.connect(self.statusMessage)
@@ -265,12 +277,57 @@ class TextCompareSession(SessionView):
 
             self.text_view = None
             self.editor_view = TextEditorView(
-                self._colors, self._payload("left"), self._payload("right"), rules=self.rules
+                self._colors,
+                payloads["left"] if payloads else self._payload("left"),
+                payloads["right"] if payloads else self._payload("right"),
+                rules=self.rules,
             )
             self.editor_view.statusMessage.connect(self.statusMessage)
+            self.editor_view.dirtyChanged.connect(self.dirtyChanged)  # Task 3:脏转发
             self._view = self.editor_view
         lay.addWidget(self._view)
-        self._apply_languages()  # Task 2:按各侧来源设置语法高亮语言
+        self._apply_languages()  # Task 2:按各侧来源设置语法高亮语言(含编辑态重建后的重套)
+
+    # ---- 编辑模式状态机(Task 3) ----
+    @property
+    def is_editing(self) -> bool:
+        return self.view_mode == "editing"
+
+    @property
+    def is_dirty(self) -> bool:
+        """仅编辑态可脏:委托当前编辑器视图(浏览态恒干净)。"""
+        return self.is_editing and self.editor_view is not None and self.editor_view.is_dirty
+
+    def mark_clean(self) -> None:
+        """主窗确认「放弃修改」后调用:清脏标记(视图销毁前)。"""
+        if self.editor_view is not None:
+            self.editor_view.mark_clean()
+
+    def original_text(self, side: str) -> str | None:
+        """进入编辑态前的内存副本;未缓存返回 None。"""
+        return self._text_cache.get(side)
+
+    def set_view_mode(self, mode: str) -> None:
+        """browse ↔ editing 切换;editing 载荷全部解锁,文本取缓存(缺失按来源兜底)。"""
+        if mode == self.view_mode:
+            return
+        if mode == "editing":
+            self.view_mode = mode
+            payloads: dict[str, tuple[bool, str]] = {}
+            for side in ("left", "right"):
+                src = self._side_src(side)
+                text = self._text_cache.get(side)
+                if text is None:  # 缓存缺失按来源兜底:file 同步读 / clipboard 快照 / blank 空
+                    if src.kind == "file":
+                        text = self._read_file(src.value) or ""
+                        self._text_cache[side] = text
+                    else:
+                        text = src.value if src.kind == "clipboard" else ""
+                payloads[side] = (True, text)  # 编辑态载荷:全部可写
+            self._build_view(editing=True, payloads=payloads)
+        else:
+            self.view_mode = "browse"
+            self._build_view()  # 富路由:重建富视图,主窗随后立即重比刷新
 
     def _side_src(self, side: str) -> SideSource:
         return self.l_src if side == "left" else self.r_src

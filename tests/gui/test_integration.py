@@ -100,7 +100,8 @@ def test_stale_generation_results_ignored(qapp, tmp_path):
     w._generation = 5
     s = TextCompareSession(view_colors("light"), SideSource.file("a"), SideSource.file("b"))
     w._add_session(s)
-    w._text_done(stale, 3, s)  # 过期代数 → 忽略
+    # Task 3 起 worker 携带 (result, 左文, 右文, 左编码, 右编码);过期代数 → 忽略(不解包)
+    w._text_done((stale, "x\n", "y\n", "utf-8", "utf-8"), 3, s)
     assert s.text_view.left.result is None
 
 
