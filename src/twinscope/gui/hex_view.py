@@ -400,6 +400,8 @@ class HexGridView(QAbstractScrollArea):
         rng = self.selection()
         if rng is None:
             row = self._cursor if self._cursor is not None else self.first_row
+            # 滚动域含尾部标注条(first_row 可达 total_rows):钳回数据行,同 mouseMoveEvent 口径
+            row = min(row, r.total_rows - 1)
             rng = (row, row)
         try:
             data = b"".join(

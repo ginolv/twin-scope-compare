@@ -533,6 +533,20 @@ def test_tail_bar_added_rendered_and_click_jumps(qapp, tmp_path):
         assert v.grid.selection() is None
 
 
+def test_copy_at_tail_bar_row_clamps_to_last_data_row(qapp, tmp_path):
+    """终审 Finding 1:有尾部标注条时滚到底(first_row==total_rows)+无光标无选区,
+    复制不抛 IndexError,钳回末数据行(与 mouseMoveEvent 钳制同口径)。"""
+    pa, pb = _pair(tmp_path, _DATA16, _DATA16 + b"\xab" * 10)  # 尾部追加 → total_rows=2
+    with closing(diff_hex(pa, pb)) as r:
+        v = _view()
+        v.set_result(r)
+        v.grid.verticalScrollBar().setValue(r.total_rows)  # 滚动域含标注条:滚到底
+        assert v.grid.first_row == r.total_rows
+        assert v.grid.selection() is None
+        text = v.grid.copy_as_c_array()  # 修复前:mapping[total_rows] → IndexError
+        assert text == format_c_array(v.grid._row_data(r.total_rows - 1) or b"")
+
+
 def test_tail_bar_removed_and_no_tail_cases(qapp, tmp_path):
     pa, pb = _pair(tmp_path, _DATA16 + b"\xcd" * 5, _DATA16, suffix="x")  # 尾部截断
     with closing(diff_hex(pa, pb)) as r:
