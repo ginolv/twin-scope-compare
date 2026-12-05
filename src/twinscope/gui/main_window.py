@@ -232,6 +232,7 @@ class MainWindow(QMainWindow):
         for g, act in self._group_actions.items():
             act.setEnabled(is_hex)
             act.setChecked(is_hex and cur.hex_view.grid.group == g)
+        self.act_hex_find.setEnabled(is_hex)  # 查找…(修复轮):与分组动作同款 HEX 门控
 
     def _set_group_current(self, group: int) -> None:
         """分组切换(phase3 T3 增补①):HEX 会话 → HexCompareView.set_group。"""
@@ -239,6 +240,16 @@ class MainWindow(QMainWindow):
         if isinstance(cur, HexSession):
             cur.hex_view.set_group(group)
         self._update_action_context()  # 勾选态同步
+
+    def _hex_find_current(self) -> None:
+        """hex 查找入口(修复轮):当前 HEX 会话 → HexCompareView 查找对话框。
+
+        与视图 Ctrl+F 同一漏斗(prompt_find):确认后 find_next(query, is_hex),
+        F3/Shift+F3 循环语义不变。
+        """
+        cur = self._current_session()
+        if isinstance(cur, HexSession):
+            cur.hex_view.prompt_find()
 
     # ---- 新建会话入口(10A 收敛:三卡 = 文件夹比较/文件比较/文本比较) ----
     def _on_card(self, key: str) -> None:
@@ -362,6 +373,10 @@ class MainWindow(QMainWindow):
         act_nhx = QAction("十六进制比较", self)  # 十六进制比较(phase3 §5)
         act_nhx.triggered.connect(lambda: self._on_card("hex"))
         m_new.addAction(act_nhx)
+        act_hfind = QAction("查找…", self)  # hex 查找入口(修复轮):与视图 Ctrl+F 同对话框
+        act_hfind.triggered.connect(self._hex_find_current)
+        m_new.addAction(act_hfind)
+        self.act_hex_find = act_hfind
         act_ntr = QAction("三方文件比较", self)
         act_ntr.triggered.connect(lambda: self._on_card("triple"))
         m_new.addAction(act_ntr)
@@ -1001,7 +1016,10 @@ class MainWindow(QMainWindow):
         if gen != self._generation or session not in self._sessions:
             return
         if msg.startswith("疑似二进制文件"):
-            QMessageBox.information(self, "无法用文本视图比较", msg + "\n(MVP 暂无十六进制视图)")
+            QMessageBox.information(
+                self, "无法用文本视图比较",
+                msg + "\n如需字节级查看,可新建十六进制比较会话。",
+            )
             self.statusBar().showMessage("二进制文件已跳过")
         else:
             self._show_error(title, msg)

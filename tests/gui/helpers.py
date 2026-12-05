@@ -74,11 +74,15 @@ class FakeCombo:
 
 
 def stub_dialog(monkeypatch, name: str, returns: dict | None = None, *,
-                code=None, created: list | None = None, combos: tuple = ()):
-    """把 ``mw.<name>`` 替换为对话框桩(接线测试不弹真实模态)。
+                code=None, created: list | None = None, combos: tuple = (),
+                module=None):
+    """把 ``<module>.<name>``(module 缺省为 mw)替换为对话框桩(接线测试不弹真实模态)。
 
-    - name: mw 模块上的属性名(如 "FolderSetupDialog")
-    - returns: 属性 → 值,实例化时逐一直读(setup_dialogs 桩面:路径/分隔符等)
+    - name: 模块上的属性名(如 mw.FolderSetupDialog / hex_view.HexFindDialog)
+    - module: 承载该对话框类属性的模块;None = main_window(既有全部 setup 对话框;
+      视图内聚对话框传其视图模块,如 hex_view)
+    - returns: 属性 → 值,实例化时逐一直读(setup_dialogs 桩面:路径/分隔符等;
+      hex 查找桩面:query/is_hex)
     - combos: 以 FakeCombo 充当的属性名(mw 在 exec 前会 setEditText 预填)
     - code: exec() 返回值;None 视为 Accepted
     - created: 传入 list 时收集每次实例化(供预填断言)
@@ -103,7 +107,7 @@ def stub_dialog(monkeypatch, name: str, returns: dict | None = None, *,
         def exec(self):
             return resolved
 
-    monkeypatch.setattr(mw, name, _StubDlg)
+    monkeypatch.setattr(mw if module is None else module, name, _StubDlg)
     return _StubDlg
 
 

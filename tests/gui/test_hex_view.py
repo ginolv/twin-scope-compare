@@ -10,11 +10,13 @@ from contextlib import closing
 import pytest
 from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QShortcut
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialog
 
 from twinscope.core.hexdiff import diff_hex, format_c_array
+from twinscope.gui import hex_view as hv
 from twinscope.gui.hex_view import (
     HexCompareView,
+    HexFindDialog,
     format_ascii,
     format_hex_row,
     hex_col_width,
@@ -22,6 +24,7 @@ from twinscope.gui.hex_view import (
     parse_offset,
 )
 from twinscope.gui.theme import view_colors
+from tests.gui.helpers import stub_dialog
 
 _DATA16 = bytes(range(16))
 
@@ -191,6 +194,81 @@ def test_find_ascii_and_utf8(qapp, tmp_path):
         assert v.grid.first_row == 3
 
 
+# ---- 4b. 查找对话框入口(修复轮):Ctrl+F / 主窗「查找…」→ prompt_find 单漏斗 ----
+
+def test_find_dialog_query_and_mode(qapp):
+    dlg = HexFindDialog()
+    assert dlg.is_hex is True  # 默认十六进制模式
+    dlg.ed_query.setText("de ad")
+    assert dlg.query == "de ad" and dlg.is_hex is True
+    dlg.combo_mode.setCurrentIndex(1)  # 切 ASCII 模式
+    assert dlg.is_hex is False
+
+
+def test_prompt_find_accepted_jumps_and_feeds_f3(qapp, tmp_path, monkeypatch):
+    blob = bytearray(2048)
+    blob[40:42] = b"\xde\xad"  # 行 2 列 8
+    blob[90:92] = b"\xde\xad"  # 行 5 列 10
+    pa, pb = _pair(tmp_path, bytes(blob), bytes(blob))
+    with closing(diff_hex(pa, pb)) as r:
+        v = _view()
+        v.set_result(r)
+        msgs: list[str] = []
+        v.status_message.connect(msgs.append)
+        stub_dialog(monkeypatch, "HexFindDialog", {"query": "DE AD", "is_hex": True},
+                    module=hv)
+        v.prompt_find()
+        assert v.grid.first_row == 2 and v.grid.mark == (2, 8)  # 首查询命中跳转
+        assert "找到于偏移" in msgs[-1]
+        v._repeat_find(True)  # 对话框查询入 F3 循环(循环语义不变)
+        assert v.grid.first_row == 5
+
+
+def test_prompt_find_cancel_or_empty_no_jump(qapp, tmp_path, monkeypatch):
+    blob = bytearray(2048)
+    blob[40:42] = b"\xde\xad"
+    pa, pb = _pair(tmp_path, bytes(blob), bytes(blob))
+    with closing(diff_hex(pa, pb)) as r:
+        v = _view()
+        v.set_result(r)
+        msgs: list[str] = []
+        v.status_message.connect(msgs.append)
+        stub_dialog(monkeypatch, "HexFindDialog", code=QDialog.DialogCode.Rejected,
+                    module=hv)
+        v.prompt_find()  # 取消:无异常、无跳转、无状态
+        assert v.grid.first_row == 0 and msgs == []
+        stub_dialog(monkeypatch, "HexFindDialog", {"query": "", "is_hex": False},
+                    module=hv)
+        v.prompt_find()  # 空查询确认:_find 既有守卫文案,不跳转
+        assert v.grid.first_row == 0
+        assert "查找内容为空" in msgs[-1]
+
+
+def test_prompt_find_without_result_never_opens_dialog(qapp, monkeypatch):
+    created: list = []
+    stub_dialog(monkeypatch, "HexFindDialog", created=created, module=hv)
+    v = _view()
+    msgs: list[str] = []
+    v.status_message.connect(msgs.append)
+    v.prompt_find()
+    assert created == []  # 无比较结果不弹对话框
+    assert "没有可查找" in msgs[-1]
+
+
+def test_f3_without_query_reports_no_content(qapp, tmp_path):
+    """无上次查询时 F3/Shift+F3 = 状态提示不跳转(修复轮前后语义保持,回归锁定)。"""
+    pa, pb = _pair(tmp_path, _DATA16, _DATA16)
+    with closing(diff_hex(pa, pb)) as r:
+        v = _view()
+        v.set_result(r)
+        msgs: list[str] = []
+        v.status_message.connect(msgs.append)
+        v._repeat_find(True)
+        v._repeat_find(False)
+        assert v.grid.first_row == 0
+        assert len(msgs) == 2 and all("无查找内容" in m for m in msgs)
+
+
 # ---- 5. 复制为 C 数组 ----
 
 def test_copy_as_c_array(qapp, tmp_path):
@@ -322,7 +400,7 @@ def test_keyboard_scroll(qapp, tmp_path):
 def test_shortcuts_wired(qapp):
     v = _view()
     seqs = {s.key().toString() for s in v.findChildren(QShortcut)}
-    assert {"Ctrl+G", "F3", "Shift+F3", "Ctrl+C"} <= seqs
+    assert {"Ctrl+G", "Ctrl+F", "F3", "Shift+F3", "Ctrl+C"} <= seqs
 
 
 def test_view_never_closes_result(qapp, tmp_path):

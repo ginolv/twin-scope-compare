@@ -6,9 +6,11 @@ from __future__ import annotations
 import os
 
 import pytest
+from PySide6.QtGui import QShortcut
 from PySide6.QtWidgets import QDialog, QMessageBox
 
 from twinscope.core.hexdiff import diff_hex
+from twinscope.gui import hex_view as hv
 from twinscope.gui import main_window as mw
 from twinscope.gui.home import CARDS, HomeWidget
 from twinscope.gui.session import HexSession, SessionKind, SideSource
@@ -365,3 +367,86 @@ def test_hex_setup_dialog_instant_validation(qapp, tmp_path):
     dlg.combo_right.setEditText(str(good))
     assert dlg.buttons.button(QDialogButtonBox.StandardButton.Ok).isEnabled()
     assert dlg.left_path == str(good) and dlg.right_path == str(good)
+
+
+# ---- 查找…入口(修复轮):新建菜单 HEX 分组区;菜单与 Ctrl+F 同 prompt_find 漏斗 ----
+
+def _new_menu(w):
+    m_file = w.menuBar().actions()[0].menu()  # 文件(&F)
+    return m_file.actions()[0].menu()  # 新建会话
+
+
+def _find_menu_action(w):
+    return next(x for x in _new_menu(w).actions() if x.text() == "查找…")
+
+
+def _find_session(qapp, tmp_path, monkeypatch):
+    """带查找目标(DE AD,行 2 列 8 / 行 5 列 10)的 HEX 会话。"""
+    blob = bytearray(2048)
+    blob[40:42] = b"\xde\xad"
+    blob[90:92] = b"\xde\xad"
+    for name in ("a.bin", "b.bin"):
+        (tmp_path / name).write_bytes(bytes(blob))
+    _stub_hex_dialog(monkeypatch, str(tmp_path / "a.bin"), str(tmp_path / "b.bin"))
+    w = mw.MainWindow()
+    w._on_card("hex")
+    assert len(w._sessions) == 1
+    return w, w._sessions[0]
+
+
+def test_menu_contains_hex_find_entry_in_hex_group(qapp):
+    w = mw.MainWindow()
+    labels = [act.text() for act in _new_menu(w).actions()]
+    assert "查找…" in labels
+    assert labels.index("查找…") == labels.index("十六进制比较") + 1  # HEX 分组区
+
+
+def test_hex_find_action_gated_to_hex_sessions(qapp, tmp_path, monkeypatch):
+    a, b = two_files(tmp_path)
+    w = mw.MainWindow()
+    act = _find_menu_action(w)
+    assert not act.isEnabled()  # 无会话禁用
+    w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
+    assert not act.isEnabled()  # 文本会话禁用
+    lp, rp = _two_bins(tmp_path)
+    w._create_hex_session({"l": lp, "r": rp})
+    assert act.isEnabled()  # HEX 会话启用
+    w.tabs.setCurrentIndex(0)  # 切回文本 tab → 跟随当前会话再禁用
+    assert not act.isEnabled()
+
+
+def test_menu_hex_find_opens_dialog_and_drives_find_next(qapp, tmp_path, monkeypatch):
+    w, s = _find_session(qapp, tmp_path, monkeypatch)
+    wait_until(lambda: s.result is not None, qapp)
+    created: list = []
+    stub_dialog(monkeypatch, "HexFindDialog", {"query": "DE AD", "is_hex": True},
+                created=created, module=hv)
+    _find_menu_action(w).trigger()
+    assert len(created) == 1  # 对话框被弹出(菜单入口)
+    assert s.hex_view.grid.first_row == 2  # 命中跳转
+    assert "找到于偏移" in w.statusBar().currentMessage()
+
+
+def test_menu_hex_find_cancel_no_jump(qapp, tmp_path, monkeypatch):
+    w, s = _find_session(qapp, tmp_path, monkeypatch)
+    wait_until(lambda: s.result is not None, qapp)
+    created: list = []
+    stub_dialog(monkeypatch, "HexFindDialog", created=created,
+                code=QDialog.DialogCode.Rejected, module=hv)
+    _find_menu_action(w).trigger()  # 取消:无异常、无跳转
+    assert len(created) == 1  # 对话框确有弹出,取消路径干净返回
+    assert s.hex_view.grid.first_row == 0
+    assert "找到于" not in w.statusBar().currentMessage()
+    assert s.result is not None
+
+
+def test_hex_view_ctrl_f_shortcut_opens_same_dialog(qapp, tmp_path, monkeypatch):
+    w, s = _find_session(qapp, tmp_path, monkeypatch)
+    wait_until(lambda: s.result is not None, qapp)
+    stub_dialog(monkeypatch, "HexFindDialog", {"query": "DE AD", "is_hex": True},
+                module=hv)
+    sc = next(c for c in s.hex_view.findChildren(QShortcut)
+              if c.key().toString() == "Ctrl+F")
+    sc.activated.emit()  # Ctrl+F 激活 → 同一对话框 → find_next
+    assert s.hex_view.grid.first_row == 2
+    assert "找到于偏移" in w.statusBar().currentMessage()

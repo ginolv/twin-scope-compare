@@ -105,6 +105,8 @@ def test_triple_binary_side_surfaces_existing_error_path(qapp, tmp_path, monkeyp
     s = w._sessions[0]
     wait_until(lambda: shown, qapp)
     assert "疑似二进制文件" in shown[0][2]
+    assert "MVP" not in shown[0][2]  # 过时「MVP 暂无十六进制视图」括注已移除(修复轮)
+    assert "十六进制比较" in shown[0][2]  # 文案指引已交付的十六进制比较会话入口
     assert "二进制文件已跳过" in w.statusBar().currentMessage()
     assert s in w._sessions  # 会话保留,未崩溃
 

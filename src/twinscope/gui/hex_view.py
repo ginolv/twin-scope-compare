@@ -29,8 +29,13 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QKeySequence, QPainter, 
 from PySide6.QtWidgets import (
     QAbstractScrollArea,
     QApplication,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
     QHBoxLayout,
     QInputDialog,
+    QLineEdit,
     QWidget,
 )
 
@@ -555,8 +560,45 @@ class HexGridView(QAbstractScrollArea):
                    text)
 
 
+class HexFindDialog(QDialog):
+    """hex 查找对话框(phase3 修复轮):查询串 + 模式(十六进制/ASCII)。
+
+    视图 Ctrl+F 与主窗新建菜单「查找…」共用 HexCompareView.prompt_find 单漏斗
+    弹出;类属性可被测试桩替换(stub_dialog module=hex_view),接线测试不弹真实模态。
+    """
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("查找")
+        self.ed_query = QLineEdit(self)
+        self.combo_mode = QComboBox(self)
+        self.combo_mode.addItem("十六进制", True)
+        self.combo_mode.addItem("ASCII", False)
+        form = QFormLayout(self)
+        form.addRow("查找内容:", self.ed_query)
+        form.addRow("模式:", self.combo_mode)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    @property
+    def query(self) -> str:
+        return self.ed_query.text()
+
+    @property
+    def is_hex(self) -> bool:
+        return bool(self.combo_mode.currentData())
+
+
 class HexCompareView(QWidget):
-    """十六进制比较门面:信号/对话框/快捷键内聚,网格与查找逻辑在 HexGridView。"""
+    """十六进制比较门面:信号/对话框/快捷键内聚,网格与查找逻辑在 HexGridView。
+
+    查找入口(phase3 修复轮):Ctrl+F / 主窗「查找…」→ prompt_find 对话框输入
+    首查询串;F3/Shift+F3 仍只循环上次查询(语义不变)。
+    """
 
     status_message = Signal(str)
 
@@ -577,6 +619,7 @@ class HexCompareView(QWidget):
     def _wire_shortcuts(self) -> None:
         for seq, slot in (
             ("Ctrl+G", self._prompt_jump),
+            ("Ctrl+F", self.prompt_find),
             ("F3", lambda: self._repeat_find(True)),
             ("Shift+F3", lambda: self._repeat_find(False)),
             ("Ctrl+C", self.copy_as_c_array),
@@ -633,7 +676,17 @@ class HexCompareView(QWidget):
         else:
             self.status_message.emit(f"跳转到 0x{off:08X}(行 {row + 1})")
 
-    # ---- 查找 ----
+    # ---- 查找(Ctrl+F/主窗「查找…」对话框 = 首查询入口;F3/Shift+F3 循环不变) ----
+    def prompt_find(self) -> None:
+        """查找对话框:确认后以 (query, is_hex) 调 find_next(取消无副作用)。"""
+        if self.grid.result is None:
+            self.status_message.emit("没有可查找的比较结果")
+            return
+        dlg = HexFindDialog(self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.find_next(dlg.query, dlg.is_hex)
+
     def find_next(self, query: str, is_hex: bool) -> bool:
         return self._find(query, is_hex, True)
 
