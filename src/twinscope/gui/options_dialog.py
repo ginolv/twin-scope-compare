@@ -24,6 +24,7 @@ OPTION_DEFAULTS: dict[str, object] = {
     "appearance/mono_font": "Consolas",
     "appearance/font_size": 10,
     "appearance/toolbar_style": "icon",
+    "appearance/syntax": True,
     "text/ignore_whitespace": False,
     "text/ignore_case": False,
     "folder/default_mode": "binary",
@@ -154,6 +155,12 @@ class OptionsDialog(QDialog):
             lambda _i: self._set("appearance/toolbar_style",
                                  self.cmb_toolbar.currentData() or "icon", preview=True)
         )
+        self.chk_syntax = QCheckBox("语法高亮")
+        self.chk_syntax.setChecked(bool(self._options["appearance/syntax"]))
+        self.chk_syntax.toggled.connect(
+            lambda v: self._set("appearance/syntax", bool(v), preview=True)
+        )
+        lay.addWidget(self.chk_syntax)
         lay.addStretch()
 
     def _build_text_page(self) -> None:

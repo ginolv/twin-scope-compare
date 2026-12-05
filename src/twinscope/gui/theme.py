@@ -76,3 +76,12 @@ def resolve(name: str) -> str:
 
 def view_colors(name: str) -> ViewColors:
     return _DARK if resolve(name) == "dark" else _LIGHT
+
+
+def theme_name_of(colors: ViewColors) -> str:
+    """由 ViewColors 反查 resolved 主题名;自建实例(非模块单例)按 light 处理。
+
+    DiffTextView/TextEditorView 只持有 ViewColors 而无主题名(Task 2 语法配色需要);
+    view_colors() 返回模块级单例,身份比较即可还原 resolved 名。
+    """
+    return "dark" if colors is _DARK else "light"

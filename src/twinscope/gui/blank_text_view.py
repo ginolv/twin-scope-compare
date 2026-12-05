@@ -22,8 +22,10 @@ from PySide6.QtWidgets import (
 
 from ..core.diff.engine import compare
 from ..core.rules.ruleset import BUILT_IN, RuleSet
+from .editor_highlighter import EditorHighlighter
+from .highlight_palette import highlight_palette
 from .session import SessionKind, SessionView
-from .theme import ViewColors
+from .theme import ViewColors, theme_name_of
 
 
 class TextEditorView(SessionView):
@@ -56,6 +58,15 @@ class TextEditorView(SessionView):
             editable, text = payload
             edit.setReadOnly(not editable)
             edit.setPlainText(text)
+        # 语法高亮(Task 2):每侧一个 QSyntaxHighlighter;配色按当前主题一次缓存,
+        # 语言由会话层按来源扩展名经 set_side_language 注入(本视图不持有 SideSource)
+        self._side_langs: dict[str, str | None] = {"left": None, "right": None}
+        self._hl_on = True
+        self._hl_palette = highlight_palette(theme_name_of(self._colors))
+        self._highlighters = {
+            "left": EditorHighlighter(self.left_edit.document(), None, self._hl_palette, True),
+            "right": EditorHighlighter(self.right_edit.document(), None, self._hl_palette, True),
+        }
         self.stats_label = QLabel("键入后自动比较")
         save_l = QPushButton("左另存为…")
         save_r = QPushButton("右另存为…")
@@ -88,6 +99,21 @@ class TextEditorView(SessionView):
         if editable is not None:
             edit.setReadOnly(not editable)
         edit.setPlainText(text)
+
+    # ---- 语法高亮(Task 2:语言由会话层注入;开关即时生效) ----
+    def set_side_language(self, side: str, lang: str | None) -> None:
+        """按会话来源扩展名设置该侧语言(file 侧之外传 None)。"""
+        self._side_langs[side] = lang
+        self._apply_side_languages()
+
+    def _apply_side_languages(self) -> None:
+        """把(开关过滤后的)缓存语言套到两侧 Highlighter 上。"""
+        for side in ("left", "right"):
+            self._highlighters[side].set_language(self._side_langs[side] if self._hl_on else None)
+
+    def set_highlight_enabled(self, on: bool) -> None:
+        self._hl_on = bool(on)
+        self._apply_side_languages()
 
     def _recompute(self) -> None:
         result = compare(

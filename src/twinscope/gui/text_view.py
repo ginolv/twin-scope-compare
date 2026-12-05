@@ -1,14 +1,15 @@
 """自绘只读文本比较视图:QAbstractScrollArea + QPainter 按视口绘制(spec §5.3)。"""
 from __future__ import annotations
 
-from PySide6.QtCore import QRect, Qt, QPoint, Signal
+from PySide6.QtCore import QPoint, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter
 from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QHBoxLayout, QWidget
 
 from ..core.diff.inline import InlineSpanCache, strip_eol
 from ..core.types import RowMapping, TextDiffResult
 from .gutter import CenterGutter
-from .theme import ViewColors
+from .highlight_palette import highlight_palette
+from .theme import ViewColors, theme_name_of
 
 
 class DiffTextView(QAbstractScrollArea):
@@ -25,9 +26,14 @@ class DiffTextView(QAbstractScrollArea):
         self._metrics = QFontMetricsF(self._font)
         self._lh = max(1, int(self._metrics.height()))
         self._sel: tuple[int, int] | None = None
-        self._sibling: "DiffTextView | None" = None
+        self._sibling: DiffTextView | None = None
         self._inline = InlineSpanCache()
         self._hunk_rows: list[int] = []
+        # 语法高亮(Task 2):语言 + 懒 span 缓存 + set_language 时一次缓存的配色
+        self._theme_name = theme_name_of(colors)
+        self._lang: str | None = None
+        self._hl_cache: dict[int, list[tuple[int, int, str]]] = {}
+        self._hl_colors: dict[str, str] | None = None
         self.verticalScrollBar().setSingleStep(1)
         self.verticalScrollBar().setPageStep(10)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -40,6 +46,7 @@ class DiffTextView(QAbstractScrollArea):
     def set_result(self, result: TextDiffResult | None) -> None:
         self._result = result
         self._inline.clear()
+        self._hl_cache.clear()  # 行内容已换,旧结果的高亮 span 全部失效
         self._sel = None
         self._hunk_rows = []
         if result is not None:
@@ -54,7 +61,44 @@ class DiffTextView(QAbstractScrollArea):
 
     def set_colors(self, colors: ViewColors) -> None:
         self._colors = colors
+        self._theme_name = theme_name_of(colors)
+        if self._lang is not None:  # 已启用高亮 → 配色随主题刷新(set_language 时缓存一次)
+            self._hl_colors = highlight_palette(self._theme_name)
         self.viewport().update()
+
+    # ---- 语法高亮(Task 2:懒 span,只对请求行做词法并缓存) ----
+    def set_language(self, lang: str | None) -> None:
+        self._lang = lang
+        self._hl_colors = highlight_palette(self._theme_name) if lang else None
+        self._hl_cache.clear()
+        self.viewport().update()
+
+    def highlight_spans_for_row(self, row: int) -> list[tuple[int, int, str]]:
+        """返回该屏行的高亮 span [(start,end,类别)],懒计算并缓存;未启用语言返回 []。"""
+        if self._lang is None or self._result is None:
+            return []
+        if not (0 <= row < self._result.total_rows):
+            return []
+        hit = self._hl_cache.get(row)
+        if hit is not None:
+            return hit
+        from .editor_highlighter import lex_spans
+
+        r = self._result
+        m = r.mapping[row]
+        ln = m.left if self._side == "left" else m.right
+        spans: list[tuple[int, int, str]] = []
+        if ln is not None:
+            source = r.left_lines if self._side == "left" else r.right_lines
+            text = strip_eol(source[ln])
+            try:
+                from pygments.lexers import get_lexer_by_name
+
+                spans = lex_spans(text, get_lexer_by_name(self._lang))
+            except Exception:  # noqa: BLE001 — 词法失败该行不染色
+                spans = []
+        self._hl_cache[row] = spans
+        return spans
 
     def set_font(self, family: str, point_size: int) -> None:
         self._font = QFont(family, point_size)
@@ -133,7 +177,7 @@ class DiffTextView(QAbstractScrollArea):
         return text
 
     # ---- 键盘 ----
-    def keyPressEvent(self, ev) -> None:  # noqa: N802
+    def keyPressEvent(self, ev) -> None:
         sb = self.verticalScrollBar()
         mod = ev.modifiers()
         k = ev.key()
@@ -170,12 +214,12 @@ class DiffTextView(QAbstractScrollArea):
         super().keyPressEvent(ev)
 
     # ---- 鼠标 ----
-    def mousePressEvent(self, ev) -> None:  # noqa: N802
+    def mousePressEvent(self, ev) -> None:
         if ev.button() == Qt.MouseButton.LeftButton:
             row = self._row_at_y(ev.position().toPoint().y())
             self.select_rows(row, row)
 
-    def mouseMoveEvent(self, ev) -> None:  # noqa: N802
+    def mouseMoveEvent(self, ev) -> None:
         if self._sel is not None and ev.buttons() & Qt.MouseButton.LeftButton:
             row = self._row_at_y(ev.position().toPoint().y())
             self._sel = (self._sel[0], row)
@@ -189,7 +233,7 @@ class DiffTextView(QAbstractScrollArea):
             return "both"
         return "left" if h.a_end > h.a_start else "right"
 
-    def paintEvent(self, ev) -> None:  # noqa: N802
+    def paintEvent(self, ev) -> None:
         r = self._result
         p = QPainter(self.viewport())
         p.fillRect(self.viewport().rect(), QColor(self._colors.bg))
@@ -242,6 +286,19 @@ class DiffTextView(QAbstractScrollArea):
                             p.fillRect(QRect(sx, y, w, lh), inline_c)
                 p.setPen(QColor(c.fg))
                 p.drawText(QPoint(int(x), y + int(fm.ascent())), text)
+                if self._hl_colors is not None:
+                    # 前景分段染色:基线整行先画,彩色分段叠画其上(span 懒取自缓存)
+                    fg_pen = QColor(c.fg)
+                    for s0, s1, key in self.highlight_spans_for_row(row):
+                        if s0 >= len(text):
+                            break
+                        seg = text[s0:s1]
+                        if not seg:
+                            continue
+                        p.setPen(QColor(self._hl_colors[key]))
+                        p.drawText(QPoint(int(x + fm.horizontalAdvance(text[:s0])),
+                                          y + int(fm.ascent())), seg)
+                    p.setPen(fg_pen)
                 max_right = max(max_right, int(x + fm.horizontalAdvance(text)))
         hsb = self.horizontalScrollBar()
         need = max(0, max_right + 24 - self.viewport().width())
@@ -295,6 +352,11 @@ class TextCompareView(QWidget):
         self.gutter.set_result(result)
         self.gutter.set_line_height(self.left.line_height)
         self._update_gutter_viewport()
+
+    def set_language(self, lang: str | None) -> None:
+        """语法高亮语言(Task 2):转发左右两栏并清各自懒 span 缓存。"""
+        self.left.set_language(lang)
+        self.right.set_language(lang)
 
     def _sync_from_left(self, v: int) -> None:
         if self._syncing:

@@ -13,6 +13,7 @@ DEFAULTS = {
     "appearance/mono_font": "Consolas",
     "appearance/font_size": 10,
     "appearance/toolbar_style": "icon",
+    "appearance/syntax": True,
     "text/ignore_whitespace": False,
     "text/ignore_case": False,
     "folder/default_mode": "binary",

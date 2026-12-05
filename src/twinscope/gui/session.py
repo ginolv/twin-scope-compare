@@ -214,6 +214,9 @@ class TextCompareSession(SessionView):
         self.rules = rules  # 富视图 worker 规则;编辑器路由视图内同规则实时 diff
         self.text_view: TextCompareView | None = None
         self.editor_view: TextEditorView | None = None
+        # 语法高亮(Task 2):开关默认开;_hl_lang 为富视图统一语言(取左,见 _apply_languages)
+        self._hl_on = True
+        self._hl_lang: str | None = None
         # blank 侧 scratch 目录(按侧记;blank 的 value 即 scratch 文件路径)
         self._scratch_dirs: dict[str, str] = {}
         for side, src in (("left", l_src), ("right", r_src)):
@@ -267,6 +270,7 @@ class TextCompareSession(SessionView):
             self.editor_view.statusMessage.connect(self.statusMessage)
             self._view = self.editor_view
         lay.addWidget(self._view)
+        self._apply_languages()  # Task 2:按各侧来源设置语法高亮语言
 
     def _side_src(self, side: str) -> SideSource:
         return self.l_src if side == "left" else self.r_src
@@ -299,6 +303,34 @@ class TextCompareSession(SessionView):
     def set_result(self, result) -> None:
         if self.text_view is not None:
             self.text_view.set_result(result)
+        self._apply_languages()  # 换源/重比后语言可能变化(Task 2)
+
+    def _apply_languages(self) -> None:
+        """按各侧来源扩展名设置语法高亮语言(Task 2)。
+
+        富视图两侧共用同一语言:DiffTextView 按侧取行,但语言统一取左栏
+        (两侧同为 file 是常态;异类型分栏语言需 DiffTextView 记双语言,按左栏统一)。
+        编辑器路由逐侧设置;非 file 侧(clipboard/blank)一律 None。
+        """
+        from ..core.highlight import detect_language
+
+        def _lang_of(src: SideSource) -> str | None:
+            return detect_language(src.value) if src.kind == "file" else None
+
+        self._hl_lang = _lang_of(self.l_src)
+        if self.text_view is not None:
+            self.text_view.set_language(self._hl_lang if self._hl_on else None)
+        if self.editor_view is not None:
+            self.editor_view.set_side_language("left", _lang_of(self.l_src))
+            self.editor_view.set_side_language("right", _lang_of(self.r_src))
+
+    def set_highlight_enabled(self, on: bool) -> None:
+        """语法高亮开关(Task 2):转发当前视图;富视图关 = set_language(None) 缓存原语言。"""
+        self._hl_on = bool(on)
+        if self.text_view is not None:
+            self.text_view.set_language(self._hl_lang if self._hl_on else None)
+        if self.editor_view is not None:
+            self.editor_view.set_highlight_enabled(self._hl_on)
 
     def jump_diff(self, direction: int) -> int | None:
         if self.text_view is None:
@@ -369,6 +401,7 @@ class TextCompareSession(SessionView):
             self._build_view()  # 双文件 → 升级富视图(旧编辑器废弃)
         elif self.editor_view is not None:
             self.editor_view.set_side_text(side, text, editable=False)
+            self._apply_languages()  # 该侧换为 file 来源 → 语法语言随之更新(编辑器路由无 set_result)
         self._after_source_change(side, path)
         return "ok-text"
 

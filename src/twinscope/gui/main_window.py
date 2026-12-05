@@ -427,6 +427,11 @@ class MainWindow(QMainWindow):
         self._apply_toolbar_style(str(opts.get("appearance/toolbar_style", "icon")))
         self._broadcast_font(str(opts.get("appearance/mono_font", "Consolas")),
                              int(opts.get("appearance/font_size", 10)))
+        # 语法高亮广播(Task 2):即时预览/OK 后统一套用到所有文本会话
+        on = bool(opts.get("appearance/syntax", True))
+        for s in self._sessions:
+            if hasattr(s, "set_highlight_enabled"):
+                s.set_highlight_enabled(on)
         if save:
             s = _settings()
             for key in OPTION_DEFAULTS:
