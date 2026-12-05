@@ -344,7 +344,8 @@ def test_save_current_saves_both_sides_clears_dirty_marker(qapp, tmp_path, monke
     assert w.statusBar().currentMessage() == "已保存"
 
 
-def test_save_current_no_target_hints_and_breaks(qapp, tmp_path, monkeypatch):
+def test_save_current_no_target_hints_then_saved_summary(qapp, tmp_path, monkeypatch):
+    """Fix round 2:no-target 不阻断 —— 提示后继续保存下一侧;至少一侧落盘 →「已保存」收尾。"""
     a, _ = _files(tmp_path)
     w = next(_window(qapp, monkeypatch))
     s = TextCompareSession(
@@ -354,9 +355,13 @@ def test_save_current_no_target_hints_and_breaks(qapp, tmp_path, monkeypatch):
     w._add_session(s)
     s.set_view_mode("editing")  # 编辑器路由:程序化进入(窗口 F4 仅富路由)
     s.editor_view.left_edit.setPlainText("alpha\nBETA\n")
+    msgs = []
+    w.statusBar().messageChanged.connect(msgs.append)
     statuses = w._save_current()
     assert statuses == {"left": "saved", "right": "no-target"}
-    assert w.statusBar().currentMessage() == "粘贴板侧无保存目标"
+    assert "粘贴板侧无保存目标" in msgs, "no-target 提示仍须发出"
+    assert msgs[-1] == "已保存", "有侧落盘 → 已保存收尾"
+    assert not s.is_dirty
 
 
 def test_save_current_not_editing_returns_none(qapp, tmp_path, monkeypatch):
@@ -474,3 +479,143 @@ def test_close_session_save_and_continue(qapp, tmp_path, monkeypatch):
     assert s not in w._sessions, "保存并继续 → 关闭放行"
     with open(a, encoding="utf-8", newline="") as _f:
         assert _f.read() == "alpha\nBETA\n"
+
+
+# ---- Fix round 2:脏标记改为基线状态计算(no-target 不阻断/部分失败保护/单侧重载保护) ----
+# 脏 = texts() != 基线快照(每侧独立基线分量);保存成功只回写该侧基线,
+# 重载/换源只重置该侧基线 —— 另一侧未保存编辑独立受 ● 保护。
+
+def test_view_computed_dirty_and_side_baseline(qapp):
+    """视图层:脏为状态计算;set_side_baseline 单侧回写;dirtyChanged 边沿触发。"""
+    from twinscope.gui.blank_text_view import TextEditorView
+
+    v = TextEditorView(view_colors("light"), (True, "l0\n"), (True, "r0\n"))
+    seen: list = []
+    v.dirtyChanged.connect(seen.append)
+    assert not v.is_dirty
+    v.left_edit.setPlainText("l1\n")
+    v.right_edit.setPlainText("r1\n")
+    assert v.is_dirty
+    assert seen == [True], "边沿触发:连续编辑只发一次 True"
+    v.set_side_baseline("left", "l1\n")  # 左侧保存回写 → 该侧视为干净
+    assert v.is_dirty, "另一侧仍偏离基线 → 整视图保持脏(部分失败保护)"
+    v.set_side_baseline("right", "r1\n")
+    assert not v.is_dirty
+    assert seen == [True, False], "仅在计算脏状态实际翻转时发射"
+    v.mark_clean()  # 幂等:已净不再发
+    assert seen == [True, False]
+
+
+def _editor_route_session(w, tmp_path, left_src, right_src):
+    s = TextCompareSession(
+        view_colors("light"), left_src, right_src,
+        kind=SessionKind.TEXT_COMPARE, title="t",
+    )
+    w._add_session(s)
+    s.set_view_mode("editing")  # 编辑器路由:程序化进入(窗口 F4 仅富路由)
+    return s
+
+
+def test_save_current_no_target_left_continues_to_right(qapp, tmp_path, monkeypatch):
+    """Critical:左=clipboard(无保存目标)不得阻断右侧落盘 —— Ctrl+S 须能持久化右(文件)侧。"""
+    _, b = _files(tmp_path)
+    w = next(_window(qapp, monkeypatch))
+    s = _editor_route_session(w, tmp_path, SideSource.clipboard("clip\n"), SideSource.file(b))
+    s.editor_view.right_edit.setPlainText("alpha\nGAMMA\n")
+    msgs: list = []
+    w.statusBar().messageChanged.connect(msgs.append)
+    statuses = w._save_current()
+    assert statuses == {"left": "no-target", "right": "saved"}, "no-target 后继续尝试右侧"
+    with open(b, encoding="utf-8", newline="") as _f:
+        assert _f.read() == "alpha\nGAMMA\n", "右侧编辑须落盘(此前左侧 no-target 即 break 从未尝试)"
+    assert "粘贴板侧无保存目标" in msgs
+    assert not s.is_dirty, "右侧已落盘=该侧新基线;左侧未偏离 → 视图干净"
+
+
+def test_confirm_discard_save_with_no_target_side_persists_other(qapp, tmp_path, monkeypatch):
+    """Critical:「保存并继续」在一侧 no-target 时须先落盘另一侧再放行(browse 重建按盘读)。"""
+    _, b = _files(tmp_path)
+    w = next(_window(qapp, monkeypatch))
+    s = _editor_route_session(w, tmp_path, SideSource.clipboard("clip\n"), SideSource.file(b))
+    s.editor_view.right_edit.setPlainText("alpha\nGAMMA\n")
+    _stub_question(monkeypatch, QMessageBox.StandardButton.Save)
+    assert w._confirm_discard(s) is True, "有侧成功落盘且无失败/取消 → 放行"
+    with open(b, encoding="utf-8", newline="") as _f:
+        assert _f.read() == "alpha\nGAMMA\n", "放行前另一侧必须已落盘,否则重建即静默丢失"
+    assert not s.is_dirty
+
+
+def test_confirm_discard_save_all_no_target_stays_editing(qapp, tmp_path, monkeypatch):
+    """Critical:全部侧 no-target(什么都没落盘)不得视同已保存放行 → 留在编辑态保持脏。"""
+    w = next(_window(qapp, monkeypatch))
+    s = _editor_route_session(
+        w, tmp_path, SideSource.clipboard("c1\n"), SideSource.clipboard("c2\n")
+    )
+    s.editor_view.left_edit.setPlainText("c1 edited\n")
+    _stub_question(monkeypatch, QMessageBox.StandardButton.Save)
+    assert w._confirm_discard(s) is False
+    assert s.is_editing and s.is_dirty, "无可落盘目标 → 用户应改选 放弃/取消"
+
+
+def test_save_current_all_no_target_hints_once_stays_dirty(qapp, tmp_path, monkeypatch):
+    w = next(_window(qapp, monkeypatch))
+    s = _editor_route_session(
+        w, tmp_path, SideSource.clipboard("c1\n"), SideSource.clipboard("c2\n")
+    )
+    s.editor_view.left_edit.setPlainText("c1 edited\n")
+    msgs: list = []
+    w.statusBar().messageChanged.connect(msgs.append)
+    statuses = w._save_current()
+    assert statuses == {"left": "no-target", "right": "no-target"}, "两侧都尝试"
+    assert msgs.count("粘贴板侧无保存目标") == 1, "提示只发一次"
+    assert "已保存" not in msgs, "没有任何侧落盘不发「已保存」"
+    assert s.is_dirty
+
+
+def test_save_current_partial_failure_keeps_other_side_dirty(qapp, tmp_path, monkeypatch):
+    """Important 2:左保存成功右失败 → 右侧未保存编辑仍须受 ● 保护(不得整视图置净)。"""
+    a, b = _files(tmp_path)
+    w = next(_window(qapp, monkeypatch))
+    w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
+    s = w._sessions[0]
+    w._toggle_edit_mode()
+    s.editor_view.left_edit.setPlainText("alpha\nBETA\n")
+    s.editor_view.right_edit.setPlainText("alpha\nGAMMA\n")
+
+    def _boom_right_open(path, mode="r", *args, **kwargs):
+        if any(m in mode for m in ("w", "a", "x")) and str(path) == str(b):
+            raise OSError("disk full")
+        return _REAL_OPEN(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", _boom_right_open)  # 仅右侧写模式炸
+    statuses = w._save_current()
+    assert statuses == {"left": "saved", "right": "failed"}
+    assert s.is_dirty, "左已保存只回写左侧基线;右侧偏离基线 → 整视图仍脏"
+    _stub_question(monkeypatch, QMessageBox.StandardButton.Cancel)
+    w._close_session(w.tabs.indexOf(s))
+    assert s in w._sessions, "右侧仍有未保存编辑 → 关闭须被拦截"
+
+
+def test_reload_one_side_keeps_other_side_dirty(qapp, tmp_path):
+    """Important 3:编辑右后 F5 重载左(内容未变)→ 右侧 ● 保护不得被清。"""
+    s = _editing_session(tmp_path)
+    ev = s.editor_view
+    ev.right_edit.setPlainText("alpha\nGAMMA\n")
+    assert s.is_dirty
+    s.reload("left")
+    assert ev.left_edit.toPlainText() == "alpha\nbeta\n"
+    assert ev.right_edit.toPlainText() == "alpha\nGAMMA\n"
+    assert s.is_dirty, "单侧重载只重置该侧基线,另一侧未保存编辑保持脏"
+
+
+def test_reload_edited_side_resets_only_that_side_baseline(qapp, tmp_path):
+    """重载语义 = 该侧重置为来源文本(该侧新基线);另一侧脏状态独立保留。"""
+    s = _editing_session(tmp_path)
+    ev = s.editor_view
+    ev.left_edit.setPlainText("alpha\nBETA\n")
+    ev.right_edit.setPlainText("alpha\nGAMMA\n")
+    s.reload("left")
+    assert ev.left_edit.toPlainText() == "alpha\nbeta\n", "被重载侧重置为盘文"
+    assert s.is_dirty, "右侧未保存编辑仍脏"
+    ev.right_edit.setPlainText("alpha\ngamma\n")
+    assert not s.is_dirty, "两侧都回到基线 → 净"

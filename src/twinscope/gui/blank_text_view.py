@@ -95,10 +95,15 @@ class TextEditorView(SessionView):
         self._debounce.timeout.connect(self._recompute)
         self.left_edit.textChanged.connect(self._debounce.start)
         self.right_edit.textChanged.connect(self._debounce.start)
-        # 脏跟踪(Task 3):任何 textChanged → 脏;构造期预填在接线前完成,不触发
-        self._dirty = False
-        self.left_edit.textChanged.connect(self._mark_dirty)
-        self.right_edit.textChanged.connect(self._mark_dirty)
+        # 脏跟踪(Task 3 基础上 Fix round 2 重构):脏 = 状态计算 texts() != 基线快照,
+        # 非事件布尔 —— 每侧一个基线分量,保存/重载/换源只动该侧分量,另一侧
+        # 未保存编辑独立受 ● 保护(部分失败/单侧重载不再整视图置净)。
+        # 基线初值 = 构造载荷;预填在接线前完成,不触发。dirtyChanged 保持边沿语义:
+        # 仅当计算脏状态实际翻转时发射(_sync_dirty_signal 统一判定)。
+        self._baseline = (self.left_edit.toPlainText(), self.right_edit.toPlainText())
+        self._dirty_signaled = False
+        self.left_edit.textChanged.connect(self._sync_dirty_signal)
+        self.right_edit.textChanged.connect(self._sync_dirty_signal)
         if left_payload[1] or right_payload[1]:
             self._recompute()  # 预填即算;双空白保持「键入后自动比较」初值
 
@@ -107,29 +112,51 @@ class TextEditorView(SessionView):
 
         Task 4 修订①:同文跳过 setPlainText —— 内容未变的 F5/换源不再触发
         textChanged→防抖重算 churn,也不会假置脏(编辑态 F5 假脏修复的守卫之一)。
+        Fix round 2:内容变化时同步该侧基线分量(重载/换源语义 = 该侧新基线,
+        该侧视为干净;另一侧未保存编辑独立保留)。
         """
         edit = self.left_edit if side == "left" else self.right_edit
         if editable is not None:
             edit.setReadOnly(not editable)
         if edit.toPlainText() == text:
             return
+        # 先改基线分量再 setPlainText:textChanged 触发的脏计算即用新基线,
+        # 不会「先发瞬态 True 再发 False」;末尾再 sync 一次兜底(幂等)
+        self._set_side_baseline(side, text)
         edit.setPlainText(text)
+        self._sync_dirty_signal()
 
-    # ---- 脏跟踪(Task 3:未保存修改的拦截与 ● 标题依据) ----
-    def _mark_dirty(self) -> None:
-        if not self._dirty:
-            self._dirty = True
-            self.dirtyChanged.emit(True)
+    # ---- 脏跟踪(Fix round 2:基线状态计算;未保存修改的拦截与 ● 标题依据) ----
+    def _set_side_baseline(self, side: str, text: str) -> None:
+        if side == "left":
+            self._baseline = (text, self._baseline[1])
+        else:
+            self._baseline = (self._baseline[0], text)
+
+    def set_side_baseline(self, side: str, text: str) -> None:
+        """保存成功后的单侧基线回写(session.save_side 用):该侧视为干净。
+
+        只动该侧基线分量 —— 另一侧若仍偏离其基线,is_dirty 保持 True。
+        """
+        self._set_side_baseline(side, text)
+        self._sync_dirty_signal()
+
+    def _sync_dirty_signal(self) -> None:
+        """按当前计算脏状态边沿驱动 dirtyChanged(仅实际翻转时发射)。"""
+        d = self.is_dirty
+        if d != self._dirty_signaled:
+            self._dirty_signaled = d
+            self.dirtyChanged.emit(d)
 
     @property
     def is_dirty(self) -> bool:
-        return self._dirty
+        return self.texts() != self._baseline
 
     def mark_clean(self) -> None:
-        """主窗确认「放弃」后调用;仅翻转时发 dirtyChanged(False)。"""
-        if self._dirty:
-            self._dirty = False
-            self.dirtyChanged.emit(False)
+        """基线快照 = 当前两侧文本(主窗确认「放弃/保存并继续」后调用);
+        仅计算脏状态实际翻转时发 dirtyChanged(False)。"""
+        self._baseline = self.texts()
+        self._sync_dirty_signal()
 
     def texts(self) -> tuple[str, str]:
         """两侧当前文本(Task 4 保存用)。"""
@@ -165,8 +192,8 @@ class TextEditorView(SessionView):
         a_lo_blk = src.document().findBlock(a_lo).blockNumber()
         # selectedText 以 \u2029 为行分隔(Qt 契约),归一为 \n
         text = cur.selectedText().replace("\u2029", "\n")
-        if text.endswith("\n"):  # 选区末尾含块分隔符时去掉,避免多插空行
-            text = text[:-1]
+        # 选区末尾含块分隔符时去掉,避免多插空行
+        text = text.removesuffix("\n")
         if not text:  # 无选区 → 当前整行
             text = src.document().findBlockByNumber(a_lo_blk).text()
         target = other.get(a_lo_blk)

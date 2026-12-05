@@ -873,9 +873,12 @@ class MainWindow(QMainWindow):
     def _confirm_discard(self, session: SessionView) -> bool:
         """未保存修改三选确认(spec §2.3:保存并继续/放弃修改/取消)。
 
-        True=继续:未 dirty 直接放行;选「放弃修改」;或选「保存并继续」且两侧
-        saved/saved-as(clipboard 侧无写回目标不阻断)。False=留在原状态:
-        取消,或「保存并继续」中保存失败/被取消(视同取消,保持编辑态与脏标记)。
+        True=继续:未 dirty 直接放行;选「放弃修改」;或选「保存并继续」且
+        无 failed/cancelled 且至少一侧 saved/saved-as(clipboard 侧 no-target
+        不阻断另一侧落盘后的放行)。False=留在原状态:取消;「保存并继续」中
+        保存失败/被取消(视同取消,保持编辑态与脏标记);或全部侧 no-target
+        (什么都没落盘,不能视同已保存 —— 提示「无保存目标」,用户应改选
+        放弃/取消)。
         """
         if not getattr(session, "is_dirty", False):
             return True
@@ -886,12 +889,13 @@ class MainWindow(QMainWindow):
             QMessageBox.StandardButton.Cancel,
         )
         if ans == QMessageBox.StandardButton.Save:
-            statuses = self._save_current(session)
-            if statuses and all(
-                st in ("saved", "saved-as", "no-target") for st in statuses.values()
-            ):
-                session.mark_clean()  # 保存成功 = 干净基线(save_side 已清脏,此处幂等)
+            statuses = self._save_current(session) or {}
+            if not any(st in ("failed", "cancelled") for st in statuses.values()) \
+                    and any(st in ("saved", "saved-as") for st in statuses.values()):
+                session.mark_clean()  # 放行前基线快照(save_side 已回写该侧基线,此处幂等)
                 return True
+            if statuses and all(st == "no-target" for st in statuses.values()):
+                self.statusBar().showMessage("无保存目标")
             return False
         return ans == QMessageBox.StandardButton.Discard
 
@@ -900,25 +904,29 @@ class MainWindow(QMainWindow):
         """保存当前编辑会话两侧(Ctrl+S 与「保存并继续」共用)。
 
         逐侧 save_side;返回各侧状态,None=无编辑中的文本会话(不动作)。
-        failed/cancelled → 停止保存另一侧;no-target → 提示「粘贴板侧无保存目标」
-        后停止(后续侧不再尝试)。全程结束 → 「已保存」并刷新 ● 标题。
+        failed/cancelled → 停止保存另一侧;no-target → 提示一次「粘贴板侧无保存
+        目标」后**继续**下一侧(Fix round 2:clipboard 侧无写回目标不阻断另一侧
+        落盘,否则 Ctrl+S 永远存不了含 clipboard 侧会话的文件侧)。至少一侧
+        saved/saved-as → 「已保存」收尾并刷新 ● 标题(● 现按基线状态计算,
+        部分失败时另一侧未保存编辑保持 ●)。
         """
         s = session if session is not None else self._current_session()
         if not isinstance(s, TextCompareSession) or not s.is_editing \
                 or s.editor_view is None:
             return None
         statuses: dict[str, str] = {}
+        hinted = False
         for side in ("left", "right"):
             st = s.save_side(side)
             statuses[side] = st
             if st in ("failed", "cancelled"):
                 break
-            if st == "no-target":
+            if st == "no-target" and not hinted:
+                hinted = True
                 self.statusBar().showMessage("粘贴板侧无保存目标")
-                break
-        else:
+        if any(st in ("saved", "saved-as") for st in statuses.values()):
             self.statusBar().showMessage("已保存")
-        self._refresh_tab_title(s)  # 保存成功清脏 → ● 标记即时刷新
+        self._refresh_tab_title(s)  # 基线回写后的脏状态 → ● 标记即时刷新
         return statuses
 
     def _copy_to_other_side(self, side: str) -> None:

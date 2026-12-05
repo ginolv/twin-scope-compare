@@ -310,7 +310,9 @@ class TextCompareSession(SessionView):
         file 侧按 worker 回填的探测编码写回(_encodings;未回填时兜底 utf-8),
         newline="" 按编辑器文本原样落盘(不做平台换行翻译);blank 侧弹另存为
         对话框(取消/拒绝覆盖 → cancelled)。返回 "saved"/"saved-as"/"cancelled"/
-        "no-target"/"failed";成功即同步原文缓存并清脏(视图层单脏标记,整视图置净)。
+        "no-target"/"failed";成功即同步原文缓存并回写该侧基线分量
+        (Fix round 2:脏 = texts() vs 基线的状态计算,只净该侧 —— 另一侧
+        未保存编辑不受影响,部分失败时整视图仍脏受 ● 保护)。
         """
         src = self._side_src(side)
         if src.kind == "clipboard" or self.editor_view is None:
@@ -328,7 +330,7 @@ class TextCompareSession(SessionView):
                 self.report_status(f"保存失败:{exc}")
                 return "failed"
         self._text_cache[side] = text
-        self.editor_view.mark_clean()
+        self.editor_view.set_side_baseline(side, text)  # 该侧新基线;另一侧脏状态独立保留
         return "saved-as" if src.kind == "blank" else "saved"
 
     def copy_side(self, side: str) -> bool:
@@ -465,16 +467,16 @@ class TextCompareSession(SessionView):
         # blank 侧:无重载语义(内容即所见);富视图 file 侧由 worker 经 loader 重读
 
     def _after_reload_side(self, side: str, text: str) -> None:
-        """编辑器路由重载收尾(Task 4,Task 3 评审修订②):编辑器现为最新来源文本。
+        """编辑器路由重载收尾(Task 4,Fix round 2 修订):仅同步原文缓存。
 
-        同步原文缓存并清脏(仅编辑态;浏览态恒净)。修复:编辑态 F5 跳过 worker
-        (reload 仅在 text_view 为 None 时免 rerun),_text_cache 若不同步,后续以
-        陈旧缓存为基线的比较会把磁盘新内容误报为脏。注:视图层单脏标记,清脏属
-        整视图 —— 另一侧未保存编辑同时失去 ● 标记(重载语义 = 该侧重置为来源文本)。
+        「重载语义 = 该侧重置为来源文本」由 set_side_text 的基线分量更新承担
+        (内容变化即该侧新基线 → 该侧干净),不再整视图 mark_clean —— 否则另一侧
+        未保存编辑会同时失去 ● 保护(Fix round 2 修订前的静默丢失窗口)。
+        缓存同步仍必须:编辑态 F5 跳过 worker(reload 仅在 text_view 为 None 时
+        免 rerun),_text_cache 不同步则后续以陈旧缓存为基线的比较会把磁盘新内容
+        误报为脏。
         """
         self._text_cache[side] = text
-        if self.is_editing and self.editor_view is not None:
-            self.editor_view.mark_clean()
 
     # ---- 拖放:文件 → 该半区换源;文件夹 → 不支持 ----
     def set_drop_handler(self, handler) -> None:
