@@ -1,35 +1,46 @@
 # TwinScope 双镜比对(Python 版)
 
-C++ 版 [twin-scope-compare-cpp](../twin-scope-compare-cpp) 的 **PySide6 + Python** 复刻(核心 MVP):
-**文件夹比较**(只读浏览 + 双击下钻)与**自绘只读文本比较**(填充行对齐 + 中央连接带 + 行内差异 + 差异导航)。
+C++ 版 [twin-scope-compare-cpp](../twin-scope-compare-cpp) 的 **PySide6 + Python** 复刻(一期):
+多标签会话工作区——**文件夹比较**(只读浏览 + 双击下钻)、**文件/文本比较**(富视图与三源编辑器)、
+**图片比较**、**三方文件比较**,附选项对话框与启动参数。
 
 ## 功能一览
 
-| 视图 | 主要能力 |
+| 视图/能力 | 主要能力 |
 |---|---|
-| **文件夹** | 递归扫描 + 同一/差异/仅左/仅右判定(timestamp/size/binary/content 四种模式);树形浏览与过滤(仅左/仅右/差异/相同);目录聚合染色;双击文件下钻文本比较 |
-| **文本** | 自绘只读双视图:填充行对齐 + 中央连接带;整行差异染色 + 词/字符级行内染色;F7/Shift+F7(或 Alt+↓/↑)差异导航;行选择与 Ctrl+C 复制;视口虚拟化渲染,大文件不卡 |
-| **工程** | 明/暗主题(跟随系统);内置规则集 default/text/source-code/binary;忽略空白/大小写/空行只影响判定不改原文;最近路径记忆 |
+| **多标签工作区** | 每个会话一个标签页;大卡首页与「文件→新建会话」菜单(文件夹/文件/文本/三方/图片);关闭最后会话回首页;文件夹双击文件在新标签下钻,原会话保留 |
+| **文件夹比较** | 递归扫描 + 同一/差异/仅左/仅右判定(timestamp/size/binary/content 模式);过滤入视图菜单(随会话保持);目录聚合染色;拖放文件夹重设根目录;F5 重扫 |
+| **文件比较** | 双真实文件的富视图:填充行对齐 + 中央连接带 + 行级/行内染色;F7/Shift+F7(或 Alt+↓/↑)差异导航;行选择与 Ctrl+C 复制;视口虚拟化渲染;拖放文件换侧重载 |
+| **文本比较** | 每侧来源三选一(文件/粘贴板/空白):双文件 → 富视图;含粘贴板/空白侧 → 双编辑器 300ms 防抖实时 diff;空白侧另存为,关闭会话自动清理临时文件 |
+| **图片比较** | PNG/JPEG/BMP/GIF/WebP/TIFF;并排/差异混合视图;容差 0–255 即时重算;差异计数/包围盒;异尺寸按左上对齐(居中/缩放为引擎预留);超过 100 MP 确认后降采样 |
+| **三方文件比较** | 三栏只读视图同步滚动;a(左栏)为基准配对差异;差异导航跨三栏交错推进 |
+| **选项** | 选项对话框四类:启动/外观(主题、等宽字体 6–48pt、工具栏样式)/文本视图默认/文件夹视图默认;即时预览,确定持久化,取消回滚 |
+| **工程** | 明暗主题;工具栏样式切换(仅图标/图标+文字/仅文字);F5 重载、Shift+F5 仅左、Ctrl+F5 仅右;首页与会话内拖放建会话/换源;启动参数 `twinscope a b` / `a b c` 自动建会话;程序化应用图标;PyInstaller 打包 |
 
 ## 架构
 
 ```
-src/twinscope/core   引擎层(纯 Python 标准库,禁 Qt——依赖 lint 测试强制)
-                     扫描 · Myers diff · 填充行映射 · 规则 · 编码 · blake2b 哈希
-src/twinscope/app    应用层(QThread worker 编排 / 文本装载护栏)
+src/twinscope/core   引擎层(纯 Python 标准库 + numpy,禁 Qt——依赖 lint 测试强制)
+                     扫描 · Myers diff · 三方 diff(triple.py)· 填充行映射 · 行内差异
+                     · 规则 · 编码 · blake2b 哈希 · 图片像素差异(image.py,numpy)
+src/twinscope/app    应用层:Worker 线程编排(orchestrator)· 文本装载护栏(loader)
+                     · 图片解码降采样(image_loader)· 空白侧临时文件(scratch)
+                     · 启动参数解析(launch_args)
 src/twinscope/gui    界面层(PySide6 Widgets + QAbstractScrollArea 自绘)
+                     主窗口/会话抽象 · 文本/图片/三方视图 · 空白文本编辑 · 首页
+                     · 选项对话框 · 拖放 · 应用图标
 tests                单元测试(引擎零 Qt)+ GUI offscreen 冒烟
 ```
 
 ## 环境要求
 
 - Python ≥ 3.11
-- 运行时依赖仅:`PySide6 ≥ 6.6`、`charset-normalizer ≥ 3.3`
+- 运行时依赖:`PySide6 ≥ 6.6`、`charset-normalizer ≥ 3.3`、`numpy ≥ 1.26`(仅图片比较)
 
 ## 安装与运行
 
 ```sh
-python -m pip install -e ".[dev]"      # 运行时依赖 PySide6/charset-normalizer,dev 附带 pytest 与 pyinstaller
+python -m pip install -e ".[dev]"      # 运行时依赖 PySide6/charset-normalizer/numpy,dev 附带 pytest 与 pyinstaller
 ```
 
 ## 从源码启动 GUI
@@ -40,13 +51,26 @@ cd twin-scope-compare-py
 # 方式一:模块方式直接启动(无需安装入口)
 .venv/Scripts/python.exe -m twinscope.gui.main_window
 
-# 方式二:editable 安装后的入口命令(等价)
+# 方式二:editable 安装后的入口命令(等价,可带 1–3 个路径参数)
 python -m pip install -e .
 twinscope
 ```
 
 > Linux/macOS 将 `.venv/Scripts/python.exe` 换成 `.venv/bin/python`;
 > 无显示器环境加环境变量 `QT_QPA_PLATFORM=offscreen`。
+
+## 启动参数
+
+位置参数自动建会话(1–3 个,类型须一致);有参数时跳过「恢复上次会话」。
+
+| 启动方式 | 行为 |
+|---|---|
+| `twinscope a.txt` | 文本比较:a 只读预填左侧,右侧空白可实时输入 |
+| `twinscope a.txt b.txt` | 文件比较:双真实文件立即比较 |
+| `twinscope a.txt b.txt c.txt` | 三方文件比较:三栏同步滚动,a 为左栏基准 |
+| `twinscope dir` | 文件夹 setup:该目录预填一侧,补另一侧后比较 |
+| `twinscope dirA dirB` | 文件夹比较:立即扫描 |
+| 错误组合(路径不存在 / 超过 3 个 / 文件与文件夹混用) | 弹窗提示,回首页不建会话 |
 
 ## 打包 GUI 为 exe(Windows,PyInstaller)
 
@@ -56,13 +80,13 @@ twinscope
 .venv/Scripts/python.exe -m pip install -e ".[dev]"   # dev 依赖已含 pyinstaller>=6
 
 # onedir 模式(推荐):产物 dist/Twinscope/Twinscope.exe,整个 dist/Twinscope 目录即绿色版
-.venv/Scripts/python.exe -m PyInstaller --noconfirm --windowed --name Twinscope packaging/launch.py
+.venv/Scripts/python.exe -m PyInstaller --noconfirm --windowed --icon assets/twinscope.ico --name Twinscope packaging/launch.py
 
 # onefile 模式:产物 dist/Twinscope-onefile.exe,单文件、启动稍慢
-.venv/Scripts/python.exe -m PyInstaller --noconfirm --windowed --onefile --name Twinscope-onefile packaging/launch.py
+.venv/Scripts/python.exe -m PyInstaller --noconfirm --windowed --onefile --icon assets/twinscope.ico --name Twinscope-onefile packaging/launch.py
 ```
 
-`--windowed` 隐藏控制台;分发只需拷贝 `dist/Twinscope/` 目录(约 117 MB,含 PySide6 运行时)或单个 `Twinscope-onefile.exe`。构建产生的 `build/`、`dist/`、`*.spec` 已被 gitignore。
+`--windowed` 隐藏控制台;`--icon assets/twinscope.ico` 为 exe 提供程序图标(该 ICO 由 `tools/gen_icon.py` 程序化生成,勿手工编辑)。分发只需拷贝 `dist/Twinscope/` 目录(约 117 MB,含 PySide6 运行时)或单个 `Twinscope-onefile.exe`。构建产生的 `build/`、`dist/`、`*.spec` 已被 gitignore。
 
 ## 测试
 
@@ -73,17 +97,23 @@ python -m pytest                       # 全部测试(引擎无需显示器)
 
 ## 注意事项
 
-- **大文件**:文本文件超过 200 MB 会先弹窗确认;扫描与 diff 均在后台线程,可取消。
-- **文件夹默认比较模式为 binary**:仅比较大小 + 前 64 KiB 快哈希(与 C++ 版一致,大目录秒级);引擎已支持 timestamp/size/binary/content 四种模式,模式选择器留作扩展。
+- **大文件**:文本文件超过 200 MB 会先弹窗确认(三方对比逐侧检查);图片超过 100 MP 亦然(确认后降采样)。扫描与 diff 均在后台线程,可取消。
+- **空白侧临时文件**:文本比较的「空白」侧背后是 `%TEMP%/twinscope-scratch` 下的临时文件,关闭会话(或该侧换源)即自动清理;程序异常退出可能残留,可手动删除整个目录。
+- **粘贴板侧是快照**:建会话时对剪贴板取一次快照,之后修改剪贴板不影响已开会话(Shift+F5/Ctrl+F5 重载该侧会重取)。
+- **三方对比以 a 为基准**:路径顺序即栏序,a(左栏)= 基准,b(中)、c(右)相对 a 配对差异。
+- **有位置参数时跳过「恢复上次会话」**:启动参数路由优先于选项中的「启动时恢复上次会话」。
+- **文件夹默认比较模式为 binary**:仅比较大小 + 前 64 KiB 快哈希(与 C++ 版一致,大目录秒级);默认模式与时间容差在选项对话框「文件夹视图」中设置,引擎支持 timestamp/size/binary/content 四种模式。
 - **二进制文件**:下钻时文件头探测,提示暂无十六进制视图(扩展点)。
 - **规则只影响判定**:切换"忽略空白"等选项不修改任何文件内容。
-- **非目标(扩展点)**:同步写操作、Diff3 合并、表格/图片/十六进制视图、会话 `.tsc`、报告导出、英文界面、行内编辑、CLI。
+- **非目标(扩展点)**:同步写操作、Diff3 合并、表格/十六进制视图、会话 `.tsc`、报告导出、英文界面、行内编辑、三方文件夹比较、完整 CLI(启动参数仅支持 1–3 个路径)。
 
 ## 与 C++ 版的对应
 
 | Python | C++ |
 |---|---|
 | `core/diff/myers.py` + `engine.py` | `src/core/diff/DiffEngine.cpp` + `Myers.cpp` |
+| `core/diff/triple.py` | `src/core/merge/Diff3.cpp` + `Diff3.h`(C++ 为合并语义,Python 仅三栏视图对齐) |
+| `core/image.py` | `src/core/image/ImageDiff.cpp` + `ImageDiff.h` |
 | `core/scan/scanner.py` | `src/core/scan/FolderScanner.cpp` |
 | `core/rules/ruleset.py` | `src/core/rules/RuleSet.cpp` + `GlobMatcher.cpp` |
 | `core/text/encoding.py` | `src/core/text/EncodingDetector.cpp`(uchardet → charset-normalizer) |
@@ -92,4 +122,4 @@ python -m pytest                       # 全部测试(引擎无需显示器)
 
 ## 许可
 
-仓库暂未附带许可文件;依赖 PySide6(LGPLv3,动态链接)与 charset-normalizer,分发前请补齐许可声明。
+仓库暂未附带许可文件;依赖 PySide6(LGPLv3,动态链接)、charset-normalizer 与 numpy,分发前请补齐许可声明。
