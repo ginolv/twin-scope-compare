@@ -25,6 +25,16 @@ DEFAULTS = {
     "text/ignore_eol": False,
     "folder/default_mode": "binary",
     "folder/tolerance_sec": 2.0,
+    # 四期(Task 3):比较策略/编辑器/文件夹/文件类型 9 新键
+    "text/detect_moves": True,
+    "text/similar_lines": False,
+    "text/inline_granularity": "word",
+    "text/show_inline": True,
+    "text/tab_inserts_spaces": False,
+    "folder/include_subdirs": True,
+    "folder/ignore_codepage": False,
+    "filetypes/image_exts": "*.png *.jpg *.jpeg *.bmp *.gif *.webp *.tif *.tiff",
+    "filetypes/binary_exts": "*.bin *.frx",
 }
 
 
@@ -36,14 +46,14 @@ def _fresh_settings(tmp_path, monkeypatch):
 
 
 def test_option_defaults_match_settings_keys():
-    assert OPTION_DEFAULTS == DEFAULTS  # 设置键与默认值一期冻结
+    assert OPTION_DEFAULTS == DEFAULTS  # 设置键与默认值冻结(四期 17→26 键)
 
 
-def test_dialog_lists_four_categories(qapp):
+def test_dialog_lists_five_categories(qapp):
     dlg = OptionsDialog(DEFAULTS)
     names = [dlg.category_list.item(i).text() for i in range(dlg.category_list.count())]
-    assert names == ["启动", "外观", "文本视图", "文件夹视图"]
-    assert dlg.stack.count() == 4
+    assert names == ["启动", "外观", "文本视图", "文件夹视图", "文件类型"]
+    assert dlg.stack.count() == 5
 
 
 def test_dialog_no_preview_at_construction(qapp):
@@ -110,6 +120,138 @@ def test_policy_group_checkboxes_wire_option_keys(qapp):
     dlg2.chk_eol.setChecked(True)
     dlg2.chk_eol.setChecked(False)
     assert dlg2.result_options()["text/ignore_eol"] is False
+
+
+# ---- 四期 Task 3:键面一次扩齐(比较策略追加/编辑器组/文件夹追加/文件类型页) ----
+
+def test_strategy_group_moves_and_similar_defaults(qapp):
+    """比较策略组追加两键:检测移动的区块(默认勾)/匹配相似行的行(默认不勾)。"""
+    dlg = OptionsDialog(dict(DEFAULTS))
+    assert dlg.chk_detect_moves.isChecked() is True
+    assert dlg.chk_similar.isChecked() is False
+
+
+def test_strategy_group_moves_and_similar_wire_keys(qapp):
+    dlg = OptionsDialog(dict(DEFAULTS))
+    dlg.chk_detect_moves.setChecked(False)
+    dlg.chk_similar.setChecked(True)
+    assert dlg.result_options()["text/detect_moves"] is False
+    assert dlg.result_options()["text/similar_lines"] is True
+    dlg.chk_similar.setChecked(False)
+    assert dlg.result_options()["text/similar_lines"] is False
+
+
+def test_strategy_group_new_keys_init_from_snapshot(qapp):
+    opts = dict(DEFAULTS)
+    opts["text/detect_moves"] = False
+    opts["text/similar_lines"] = True
+    dlg = OptionsDialog(opts)
+    assert dlg.chk_detect_moves.isChecked() is False
+    assert dlg.chk_similar.isChecked() is True
+
+
+def test_editor_group_controls_and_defaults(qapp):
+    """编辑器组:行内差异粒度 radio(词级默认)+ 显示行内差异(勾)+ Tab 空格(不勾)。"""
+    dlg = OptionsDialog(dict(DEFAULTS))
+    assert dlg.rb_word.isChecked() is True
+    assert dlg.rb_char.isChecked() is False
+    assert dlg.chk_show_inline.isChecked() is True
+    assert dlg.chk_tab_spaces.isChecked() is False
+    assert dlg.result_options()["text/inline_granularity"] == "word"
+
+
+def test_granularity_radio_mutually_exclusive(qapp):
+    """词级/字符级 radio 互斥:选中一方另一方自动弹起,且键值跟随。"""
+    dlg = OptionsDialog(dict(DEFAULTS))
+    dlg.rb_char.setChecked(True)
+    assert dlg.rb_word.isChecked() is False
+    assert dlg.result_options()["text/inline_granularity"] == "char"
+    dlg.rb_word.setChecked(True)
+    assert dlg.rb_char.isChecked() is False
+    assert dlg.result_options()["text/inline_granularity"] == "word"
+
+
+def test_editor_group_checkbox_wire_keys(qapp):
+    dlg = OptionsDialog(dict(DEFAULTS))
+    dlg.chk_show_inline.setChecked(False)
+    dlg.chk_tab_spaces.setChecked(True)
+    assert dlg.result_options()["text/show_inline"] is False
+    assert dlg.result_options()["text/tab_inserts_spaces"] is True
+
+
+def test_folder_page_include_subdirs_and_codepage(qapp):
+    """文件夹视图页追加:包含子目录(默认勾)/忽略代码页差异(默认不勾)。
+
+    代码页容忍 tooltip 附注 T2 审查披露盲区文案(仅内容模式;UTF-16 与二进制不适用)。
+    """
+    dlg = OptionsDialog(dict(DEFAULTS))
+    assert dlg.chk_subdirs.isChecked() is True
+    assert dlg.chk_codepage.isChecked() is False
+    assert "仅内容模式" in dlg.chk_codepage.toolTip()
+    assert "UTF-16" in dlg.chk_codepage.toolTip()
+    dlg.chk_subdirs.setChecked(False)
+    dlg.chk_codepage.setChecked(True)
+    assert dlg.result_options()["folder/include_subdirs"] is False
+    assert dlg.result_options()["folder/ignore_codepage"] is True
+
+
+def test_filetypes_page_roundtrip(qapp):
+    """文件类型页:两个 QLineEdit(glob 空格分隔)构造注入 + 编辑写回往返。"""
+    opts = dict(DEFAULTS)
+    opts["filetypes/image_exts"] = "*.png *.svg"
+    opts["filetypes/binary_exts"] = "*.bin"
+    dlg = OptionsDialog(opts)
+    assert dlg.ed_image_exts.text() == "*.png *.svg"
+    assert dlg.ed_binary_exts.text() == "*.bin"
+    dlg.ed_image_exts.setText("*.png *.gif")
+    dlg.ed_binary_exts.setText("*.exe *.dll")
+    assert dlg.result_options()["filetypes/image_exts"] == "*.png *.gif"
+    assert dlg.result_options()["filetypes/binary_exts"] == "*.exe *.dll"
+
+
+def test_phase4_new_keys_no_preview_emit(qapp):
+    """零广播不变量(广播面在 T7):四期新键控件变更不触发即时预览。"""
+    calls = []
+    dlg = OptionsDialog(dict(DEFAULTS), on_preview=lambda o: calls.append(o))
+    dlg.chk_detect_moves.setChecked(False)
+    dlg.chk_similar.setChecked(True)
+    dlg.rb_char.setChecked(True)
+    dlg.chk_show_inline.setChecked(False)
+    dlg.chk_tab_spaces.setChecked(True)
+    dlg.chk_subdirs.setChecked(False)
+    dlg.chk_codepage.setChecked(True)
+    dlg.ed_image_exts.setText("*.x")
+    dlg.ed_binary_exts.setText("*.y")
+    assert calls == []
+
+
+def test_phase4_new_keys_persist_and_load_roundtrip(qapp, tmp_path, monkeypatch):
+    """四期新键 OK 持久化 → load_options 读回类型还原(QSettings 存串,bool 需转换)。"""
+    _fresh_settings(tmp_path, monkeypatch)
+    w = mw.MainWindow()
+    dlg = OptionsDialog(dict(DEFAULTS), on_preview=w._apply_options)
+    dlg.chk_detect_moves.setChecked(False)
+    dlg.chk_similar.setChecked(True)
+    dlg.rb_char.setChecked(True)
+    dlg.chk_show_inline.setChecked(False)
+    dlg.chk_tab_spaces.setChecked(True)
+    dlg.chk_subdirs.setChecked(False)
+    dlg.chk_codepage.setChecked(True)
+    dlg.ed_image_exts.setText("*.png *.svg")
+    dlg.ed_binary_exts.setText("*.bin *.frx *.pak")
+    dlg.accept()
+    opts = mw.load_options()
+    assert opts["text/detect_moves"] is False
+    assert opts["text/similar_lines"] is True
+    assert opts["text/inline_granularity"] == "char"
+    assert opts["text/show_inline"] is False
+    assert opts["text/tab_inserts_spaces"] is True
+    assert opts["folder/include_subdirs"] is False
+    assert opts["folder/ignore_codepage"] is True
+    assert opts["filetypes/image_exts"] == "*.png *.svg"
+    assert opts["filetypes/binary_exts"] == "*.bin *.frx *.pak"
+    dlg2 = OptionsDialog(mw.load_options(), on_preview=w._apply_options)
+    assert dlg2.rb_char.isChecked() is True  # 重开对话框还原控件态
 
 
 def test_session_rules_wires_all_five_policy_keys(qapp):

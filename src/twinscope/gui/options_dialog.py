@@ -1,4 +1,4 @@
-"""选项对话框:四类设置,即时预览,OK 持久化,取消回滚(FR-14-07 一期子集)。"""
+"""选项对话框:五类设置,即时预览,OK 持久化,取消回滚(FR-14-07 + 四期键面)。"""
 from __future__ import annotations
 
 from PySide6.QtGui import QFont
@@ -12,8 +12,10 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QRadioButton,
     QSpinBox,
     QStackedWidget,
     QVBoxLayout,
@@ -37,9 +39,21 @@ OPTION_DEFAULTS: dict[str, object] = {
     "text/ignore_eol": False,
     "folder/default_mode": "binary",
     "folder/tolerance_sec": 2.0,
+    # 四期键面(Task 3):仅 GUI 存取,引擎/会话透传在 T7,广播亦在 T7
+    "text/detect_moves": True,  # 移动块检测(用户裁决默认开)
+    "text/similar_lines": False,  # 相似行配对(BC 同款默认关)
+    "text/inline_granularity": "word",  # 行内差异粒度 word|char
+    "text/show_inline": True,
+    "text/tab_inserts_spaces": False,
+    "folder/include_subdirs": True,
+    "folder/ignore_codepage": False,
+    "filetypes/image_exts": "*.png *.jpg *.jpeg *.bmp *.gif *.webp *.tif *.tiff",
+    "filetypes/binary_exts": "*.bin *.frx",
 }
 
-_CATEGORIES = ("启动", "外观", "文本视图", "文件夹视图")
+_CATEGORIES = ("启动", "外观", "文本视图", "文件夹视图", "文件类型")
+
+_CODEPAGE_NOTE = "仅内容模式;UTF-16 与二进制文件不适用"  # T2 审查披露盲区文案
 
 _THEME_LABELS = (("system", "跟随系统"), ("light", "浅色"), ("dark", "深色"))
 _TOOLBAR_LABELS = (("icon", "仅图标"), ("icon_text", "图标+文字"), ("text", "仅文字"))
@@ -106,6 +120,7 @@ class OptionsDialog(QDialog):
         self._build_appearance_page()
         self._build_text_page()
         self._build_folder_page()
+        self._build_filetypes_page()
         self.category_list.setCurrentRow(0)
 
         self.accepted.connect(lambda: self._emit_result(save=True))
@@ -214,6 +229,9 @@ class OptionsDialog(QDialog):
         self.chk_eol = QCheckBox("忽略换行符差异")
         self.chk_blank = QCheckBox("忽略空行")
         self.chk_case = QCheckBox("忽略大小写")
+        # 四期(Task 3):移动块检测(默认开)/相似行配对(默认关)
+        self.chk_detect_moves = QCheckBox("检测移动的区块")
+        self.chk_similar = QCheckBox("匹配相似行的行")
         # 初始化控件值(先赋值后连线,构造期不触发预览)
         self.cmb_ws_mode.setCurrentIndex(_WS_MODE_INDEX[bools_to_ws_mode(
             bool(self._options["text/ignore_whitespace"]),
@@ -222,14 +240,50 @@ class OptionsDialog(QDialog):
         self.chk_eol.setChecked(bool(self._options["text/ignore_eol"]))
         self.chk_blank.setChecked(bool(self._options["text/ignore_blank_lines"]))
         self.chk_case.setChecked(bool(self._options["text/ignore_case"]))
+        self.chk_detect_moves.setChecked(bool(self._options["text/detect_moves"]))
+        self.chk_similar.setChecked(bool(self._options["text/similar_lines"]))
         self.cmb_ws_mode.currentIndexChanged.connect(lambda _i: self._set_ws_mode())
         self.chk_eol.toggled.connect(lambda v: self._set("text/ignore_eol", bool(v)))
         self.chk_blank.toggled.connect(lambda v: self._set("text/ignore_blank_lines", bool(v)))
         self.chk_case.toggled.connect(lambda v: self._set("text/ignore_case", bool(v)))
+        self.chk_detect_moves.toggled.connect(
+            lambda v: self._set("text/detect_moves", bool(v)))
+        self.chk_similar.toggled.connect(lambda v: self._set("text/similar_lines", bool(v)))
         glay.addWidget(self.chk_eol)
         glay.addWidget(self.chk_blank)
         glay.addWidget(self.chk_case)
+        glay.addWidget(self.chk_detect_moves)
+        glay.addWidget(self.chk_similar)
         lay.addWidget(grp)
+        # 编辑器组(四期 Task 3):行内粒度 radio + 显示行内差异 + Tab 空格
+        # 粒度/显示开关按设计属渲染层即时广播面,但广播接线在 T7——本期零广播
+        grp_ed = QGroupBox("编辑器")
+        glay_ed = QVBoxLayout(grp_ed)
+        h_gran = QHBoxLayout()
+        h_gran.addWidget(QLabel("行内差异粒度"))
+        self.rb_word = QRadioButton("词级")
+        self.rb_char = QRadioButton("字符级")
+        h_gran.addWidget(self.rb_word)
+        h_gran.addWidget(self.rb_char)
+        h_gran.addStretch()
+        glay_ed.addLayout(h_gran)
+        self.chk_show_inline = QCheckBox("显示行内差异")
+        self.chk_tab_spaces = QCheckBox("Tab 键插入空格")
+        (self.rb_char if str(self._options["text/inline_granularity"]) == "char"
+         else self.rb_word).setChecked(True)
+        self.chk_show_inline.setChecked(bool(self._options["text/show_inline"]))
+        self.chk_tab_spaces.setChecked(bool(self._options["text/tab_inserts_spaces"]))
+        self.rb_word.toggled.connect(
+            lambda on: on and self._set("text/inline_granularity", "word"))
+        self.rb_char.toggled.connect(
+            lambda on: on and self._set("text/inline_granularity", "char"))
+        self.chk_show_inline.toggled.connect(
+            lambda v: self._set("text/show_inline", bool(v)))
+        self.chk_tab_spaces.toggled.connect(
+            lambda v: self._set("text/tab_inserts_spaces", bool(v)))
+        glay_ed.addWidget(self.chk_show_inline)
+        glay_ed.addWidget(self.chk_tab_spaces)
+        lay.addWidget(grp_ed)
         # 显示控制(Task 6):空白符号可视化 / 自动换行 / Tab 宽度(即时预览 → 广播)
         self.chk_show_ws = QCheckBox("显示空白字符")
         self.chk_wrap = QCheckBox("自动换行")
@@ -286,6 +340,43 @@ class OptionsDialog(QDialog):
         self.spin_tol.valueChanged.connect(
             lambda v: self._set("folder/tolerance_sec", float(v))
         )
+        # 四期(Task 3):包含子目录 / 忽略代码页差异(T2 审查盲区文案入 tooltip)
+        self.chk_subdirs = QCheckBox("包含子目录")
+        self.chk_codepage = QCheckBox("忽略代码页差异")
+        self.chk_codepage.setToolTip(_CODEPAGE_NOTE)
+        self.chk_subdirs.setChecked(bool(self._options["folder/include_subdirs"]))
+        self.chk_codepage.setChecked(bool(self._options["folder/ignore_codepage"]))
+        self.chk_subdirs.toggled.connect(
+            lambda v: self._set("folder/include_subdirs", bool(v)))
+        self.chk_codepage.toggled.connect(
+            lambda v: self._set("folder/ignore_codepage", bool(v)))
+        lay.addWidget(self.chk_subdirs)
+        lay.addWidget(self.chk_codepage)
+        lay.addStretch()
+
+    def _build_filetypes_page(self) -> None:
+        """文件类型页(四期 Task 3):下钻路由的图片/二进制 glob 扩展名表(空格分隔)。"""
+        lay = self._page()
+        note = QLabel(
+            "用于文件夹比较双击下钻路由:命中图片扩展名直接打开图片比较,"
+            "命中二进制扩展名提示改用十六进制比较,其余建文本比较。"
+            "扩展名用 glob 通配符,以空格分隔;变更仅影响之后的下钻。"
+        )
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        for label_text, attr, key in (
+            ("图片扩展名", "ed_image_exts", "filetypes/image_exts"),
+            ("二进制扩展名", "ed_binary_exts", "filetypes/binary_exts"),
+        ):
+            row = QHBoxLayout()
+            row.addWidget(QLabel(label_text))
+            edit = QLineEdit(str(self._options[key]))
+            setattr(self, attr, edit)
+            row.addWidget(edit, 1)
+            lay.addLayout(row)
+            # 初始化在上循环已先于连线;QLineEdit 每键独立闭包捕获 key
+            edit.textChanged.connect(
+                lambda text, k=key: self._set(k, str(text)))
         lay.addStretch()
 
     # ---- 选项存取与预览 ----
