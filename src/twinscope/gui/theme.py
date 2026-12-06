@@ -109,7 +109,8 @@ def color_override(role: str) -> str | None:
     """读单角色覆盖色(QSettings ``appearance/color/<role>``;经 _settings 统一漏斗)。
 
     空/空白/未设 = 无覆盖,返回 None(= 跟随主题默认);写侧为选项对话框(T5),
-    读侧即本函数 + view_colors 应用。
+    读侧即本函数 + view_colors 应用。**读侧不做颜色格式校验**——格式校验归写侧
+    (选项对话框 QColorDialog + 十六进制输入校验),垃圾值行为未定义。
     """
     from .main_window import _settings  # 懒导入:漏斗含测试隔离点,避免环导入
 
@@ -126,6 +127,9 @@ def view_colors(name: str) -> ViewColors:
     if not overrides:
         return base  # 无覆盖:原单例(身份与值均不变,既有测试/消费方零扰动)
     inst = replace(base, **overrides)
+    # 已知边界(评审 Minor):登记表按键(实例)值相等即同键覆写——明暗全部差异角色
+    # 覆盖为同一值时,后建主题的等值实例会使 theme_name_of 反查翻转至后建主题;
+    # 影响仅限陈旧视图的语法高亮配色,极端触发条件,如实声明不做防护。
     _OVERRIDE_THEME[inst] = "dark" if base is _DARK else "light"
     return inst
 
