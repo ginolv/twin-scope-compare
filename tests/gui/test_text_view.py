@@ -147,3 +147,41 @@ def test_no_false_exhaust_after_manual_scroll(qapp):
     qapp.processEvents()
     assert v.jump_diff(1) == 70          # 旧缺陷:None(假耗尽)
     assert v.jump_diff(1) is None        # 真耗尽
+
+
+# ---- EOL 差异可视化(用户报告 BUG 2):纯换行符差异给出原因提示 ----
+
+def test_eol_only_diff_reports_reason(qapp):
+    """CRLF vs LF 同文:全部 hunk 均为行尾符差异 → set_result 即提示原因。"""
+    v = _view()
+    v.show()
+    msgs: list[str] = []
+    v.status_message.connect(msgs.append)
+    v.set_result(compare("a\nb\n", "a\r\nb\r\n", BUILT_IN["default"]))
+    assert any("换行符差异" in m for m in msgs), "全文件纯 EOL 差异 → 提示原因"
+
+
+def test_jump_into_eol_hunk_reports_reason(qapp):
+    """F7 导航进入纯 EOL hunk → 状态文案附带换行符差异说明。"""
+    v = _view()
+    v.show()
+    msgs: list[str] = []
+    v.status_message.connect(msgs.append)
+    # 混合:行 1 为真实内容差异(不提示),行 3 为 EOL 差异(导航到它时提示)
+    v.set_result(compare("a\nX\nb\nc\r\n", "a\n1\nb\nc\n", BUILT_IN["default"]))
+    assert v._eol_hunks == {1}, "hunk 0=内容差异,hunk 1=纯 EOL"
+    v.jump_diff(1)  # → 内容 hunk
+    assert "换行符差异" not in msgs[-1]
+    v.jump_diff(1)  # → EOL hunk
+    assert "换行符差异" in msgs[-1]
+
+
+def test_content_diff_no_eol_reason(qapp):
+    """真实内容差异:不触发 EOL 提示。"""
+    v = _view()
+    v.show()
+    msgs: list[str] = []
+    v.status_message.connect(msgs.append)
+    v.set_result(_two_hunk_result())
+    assert v._eol_hunks == set()
+    assert not any("换行符差异" in m for m in msgs)

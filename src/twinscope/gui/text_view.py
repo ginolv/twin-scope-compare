@@ -930,6 +930,7 @@ class TextCompareView(QWidget):
         self._syncing = False
         self._hunk_pos = -1
         self._jumped = False
+        self._eol_hunks: set[int] = set()  # 纯行尾符差异 hunk(用户报告 BUG 2 提示用)
         self._fold = None  # FoldController;attach_fold 由会话注入(Task 5)
         self.left._sibling = self.right
         self.right._sibling = self.left
@@ -965,6 +966,29 @@ class TextCompareView(QWidget):
         self.gutter.set_line_height(self.left.line_height)
         self._update_overview_domain()
         self._update_gutter_viewport()
+        # EOL 差异原因提示(用户报告 BUG 2):全文件均为纯行尾符差异时,
+        # 行内容肉眼相同而整文件标差异,必须让用户知道原因与消除路径。
+        self._eol_hunks = self._compute_eol_hunks(result)
+        if result is not None and result.hunks \
+                and len(self._eol_hunks) == len(result.hunks):
+            self.status_message.emit(
+                "差异仅为换行符差异(行内容相同,仅行尾 CRLF/LF 不同):"
+                "在选项中开启『忽略换行符差异』并新建会话即可消除")
+
+    def _compute_eol_hunks(self, res: TextDiffResult | None) -> set[int]:
+        """纯行尾符差异 hunk 集合:无单侧增删行,且全部 changed 行对 strip_eol 后相等。"""
+        if res is None:
+            return set()
+        seen: dict[int, bool] = {}
+        for m in res.mapping:
+            if m.hunk < 0:
+                continue
+            if m.left is None or m.right is None:
+                seen[m.hunk] = False  # 单侧增删:内容差异,非 EOL 场景
+                continue
+            same = strip_eol(res.left_lines[m.left]) == strip_eol(res.right_lines[m.right])
+            seen[m.hunk] = seen.get(m.hunk, True) and same
+        return {h for h, ok in seen.items() if ok}
 
     def set_language(self, lang: str | None) -> None:
         """语法高亮语言(Task 2):转发左右两栏并清各自懒 span 缓存。"""
@@ -1169,7 +1193,13 @@ class TextCompareView(QWidget):
         self.left.scroll_to_row(target)
         self.right.scroll_to_row(target)
         self._update_gutter_viewport()
-        self.status_message.emit(f"差异 {pos + 1}/{n}")
+        # 落点为纯行尾符差异 hunk 时附带原因(BUG 2):行内容肉眼相同,须说明差异来源
+        hi = res.mapping[target].hunk if 0 <= target < len(res.mapping) else -1
+        if hi in self._eol_hunks:
+            self.status_message.emit(
+                f"差异 {pos + 1}/{n} —— 换行符差异(行内容相同,仅行尾 CRLF/LF 不同)")
+        else:
+            self.status_message.emit(f"差异 {pos + 1}/{n}")
         return target
 
     def copy_selection(self) -> str:
