@@ -1,4 +1,8 @@
-"""目录扫描:双侧递归 + 相对路径归并对齐 + 状态判定 + 目录聚合(spec §4.3)。"""
+"""目录扫描:双侧递归 + 相对路径归并对齐 + 状态判定 + 目录聚合(spec §4.3)。
+
+四期扩展:recursive 开关(False=仅顶层,子目录条目不出现)与 content 模式
+代码页容忍(ignore_codepage:哈希异时探测解码,strip_eol 归一逐行比较)。
+"""
 import os
 
 from ..types import (
@@ -12,12 +16,47 @@ from ..types import (
     ScanError,
     VfsEntry,
 )
+from ..diff.inline import strip_eol
 from ..hashring import file_hash
 from ..rules.ruleset import RuleSet
+from ..text.encoding import decode_bytes, looks_binary
+from ..text.linesplit import split_lines
 
 
 def _to_os_path(root: str, relpath: str) -> str:
     return os.path.join(root, *relpath.split("/"))
+
+
+def _decoded_text(path: str, token: CancellationToken | None) -> str | None:
+    """整文件读入并探测解码;疑似二进制或解码异常返回 None(视为解码失败)。"""
+    try:
+        if token is not None:
+            token.check()
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    if looks_binary(data):
+        return None
+    try:
+        return decode_bytes(data).text
+    except Exception:  # noqa: BLE001 —— 解码链任何异常都按「解码失败」语义处理
+        return None
+
+
+def _codepage_equal(
+    left_path: str,
+    right_path: str,
+    token: CancellationToken | None,
+) -> bool:
+    """代码页容忍慢路径:两侧各自探测解码,strip_eol 归一逐行比较(仅哈希冲突对触发)。"""
+    ltext = _decoded_text(left_path, token)
+    rtext = _decoded_text(right_path, token)
+    if ltext is None or rtext is None:
+        return False  # 解码任一失败:维持「不同」
+    llines = [strip_eol(line) for line in split_lines(ltext)]
+    rlines = [strip_eol(line) for line in split_lines(rtext)]
+    return llines == rlines
 
 
 def classify_entry(
@@ -27,6 +66,8 @@ def classify_entry(
     left_root: str = "",
     right_root: str = "",
     token: CancellationToken | None = None,
+    *,
+    ignore_codepage: bool = False,
 ) -> EntryStatus:
     if left is None and right is None:
         raise ValueError("两侧均为空")
@@ -42,15 +83,25 @@ def classify_entry(
         return EntryStatus.SAME
     if opt.mode is CompareMode.SIZE:
         return EntryStatus.SAME if left.size == right.size else EntryStatus.DIFFERENT
-    if left.size != right.size:
-        return EntryStatus.DIFFERENT  # 大小门闩:TIMESTAMP/BINARY/CONTENT 共用
+    if left.size != right.size and not (
+        ignore_codepage and opt.mode is CompareMode.CONTENT
+    ):
+        # 大小门闩:TIMESTAMP/BINARY/CONTENT 共用;仅 content+代码页容忍放行
+        # (GBK vs UTF-8 同文字节数不同,须交由哈希+解码归一判定)
+        return EntryStatus.DIFFERENT
     if opt.mode is CompareMode.TIMESTAMP:
         tol = int(opt.tolerance_sec * 1_000_000_000)
         return EntryStatus.SAME if abs(left.mtime_ns - right.mtime_ns) <= tol else EntryStatus.DIFFERENT
     limit = opt.quick_hash_bytes if opt.mode is CompareMode.BINARY else None
-    h1 = file_hash(_to_os_path(left_root, left.relpath), limit=limit, token=token)
-    h2 = file_hash(_to_os_path(right_root, right.relpath), limit=limit, token=token)
-    return EntryStatus.SAME if h1 == h2 else EntryStatus.DIFFERENT
+    lp = _to_os_path(left_root, left.relpath)
+    rp = _to_os_path(right_root, right.relpath)
+    h1 = file_hash(lp, limit=limit, token=token)
+    h2 = file_hash(rp, limit=limit, token=token)
+    if h1 == h2:
+        return EntryStatus.SAME
+    if ignore_codepage and opt.mode is CompareMode.CONTENT and _codepage_equal(lp, rp, token):
+        return EntryStatus.SAME
+    return EntryStatus.DIFFERENT
 
 
 class FolderScanner:
@@ -60,6 +111,8 @@ class FolderScanner:
         rules: RuleSet,
         token: CancellationToken | None = None,
         progress=None,
+        *,
+        recursive: bool = True,
     ) -> list[VfsEntry]:
         root_abs = os.path.abspath(root)
         if not os.path.isdir(root_abs):
@@ -89,6 +142,8 @@ class FolderScanner:
                     if is_dir:
                         if rules.excludes_dir(r):
                             continue
+                        if not recursive:
+                            continue  # 递归关:子目录条目(含其内容)整体不出现
                         out.append(VfsEntry(r, e.name, True))
                         walk(e.path, r)
                     else:
@@ -114,13 +169,16 @@ class FolderScanner:
         rules: RuleSet,
         token: CancellationToken | None = None,
         progress=None,
+        *,
+        recursive: bool = True,
+        ignore_codepage: bool = False,
     ) -> FolderDiffResult:
         if progress is not None:
             progress(0, 0, "扫描左侧…")
-        left = self.scan_side(left_root, rules, token, progress)
+        left = self.scan_side(left_root, rules, token, progress, recursive=recursive)
         if progress is not None:
             progress(0, 0, "扫描右侧…")
-        right = self.scan_side(right_root, rules, token, progress)
+        right = self.scan_side(right_root, rules, token, progress, recursive=recursive)
         lm = {e.relpath: e for e in left}
         rm = {e.relpath: e for e in right}
         if progress is not None:
@@ -130,7 +188,8 @@ class FolderScanner:
         stats = FolderStats()
         for rel in sorted(set(lm) | set(rm)):
             lentry, rentry = lm.get(rel), rm.get(rel)
-            status = classify_entry(lentry, rentry, opt, left_root, right_root, token)
+            status = classify_entry(lentry, rentry, opt, left_root, right_root, token,
+                                    ignore_codepage=ignore_codepage)
             name = rel.rsplit("/", 1)[-1]
             is_dir = (lentry or rentry).is_dir
             rows.append(AlignedRow(rel, name, is_dir, status, lentry, rentry))

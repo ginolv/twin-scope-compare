@@ -118,3 +118,147 @@ class TestScanner:
         assert by["locked"].status is T.EntryStatus.ERROR
         assert by["a.txt"].status is T.EntryStatus.SAME
         assert res.stats.errors == 1
+
+
+def _mk_raw(root, files: dict[str, bytes]):
+    for rel, data in files.items():
+        p = os.path.join(root, *rel.split("/"))
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(data)
+
+
+class TestRecursive:
+    """recursive=False:仅顶层,子目录条目(目录行与其内容)不出现,两侧对称。"""
+
+    def _tree(self, lp, rp):
+        _mk(str(lp), {"a.txt": "1", "b.txt": "2",
+                      "sub/x.txt": "3", "sub/deep/y.txt": "4"})
+        _mk(str(rp), {"a.txt": "1", "b.txt": "9",
+                      "sub/x.txt": "3", "sub/deep/y.txt": "5"})
+
+    def _cmp(self, lp, rp, **kw):
+        return FolderScanner().compare(
+            str(lp), str(rp), T.CompareOptions(mode=T.CompareMode.CONTENT),
+            BUILT_IN["default"], **kw,
+        )
+
+    def test_non_recursive_top_level_only(self, tmp_path):
+        lp, rp = tmp_path / "l", tmp_path / "r"
+        self._tree(lp, rp)
+        res = self._cmp(lp, rp, recursive=False)
+        assert set(res.index_by_relpath()) == {"a.txt", "b.txt"}
+        assert res.stats.same == 1 and res.stats.different == 1
+
+    def test_scan_side_non_recursive_flat_relpaths(self, tmp_path):
+        lp, rp = tmp_path / "l", tmp_path / "r"
+        self._tree(lp, rp)
+        entries = FolderScanner().scan_side(str(lp), BUILT_IN["default"], recursive=False)
+        assert {e.relpath for e in entries} == {"a.txt", "b.txt"}
+        assert all("/" not in e.relpath for e in entries)
+
+    def test_recursive_true_matches_default(self, tmp_path):
+        lp, rp = tmp_path / "l", tmp_path / "r"
+        self._tree(lp, rp)
+        explicit = self._cmp(lp, rp, recursive=True)
+        default = self._cmp(lp, rp)
+        key = [(r.relpath, r.status, r.has_diff_below) for r in explicit.rows]
+        assert key == [(r.relpath, r.status, r.has_diff_below) for r in default.rows]
+        by = explicit.index_by_relpath()
+        assert {"a.txt", "b.txt", "sub", "sub/x.txt", "sub/deep/y.txt"} <= set(by)
+        assert explicit.rows[by["sub"]].has_diff_below  # 聚合染色不受影响
+
+    def test_one_side_only_dir_hidden_when_non_recursive(self, tmp_path):
+        lp, rp = tmp_path / "l", tmp_path / "r"
+        _mk(str(lp), {"a.txt": "1", "onlydir/z.txt": "2"})
+        _mk(str(rp), {"a.txt": "1"})
+        res = self._cmp(lp, rp, recursive=False)
+        assert set(res.index_by_relpath()) == {"a.txt"}
+
+
+class TestCodepageTolerance:
+    """content 模式慢路径:哈希异 → 各自探测解码 → strip_eol 归一逐行比较。"""
+
+    TEXT = "第一行\n第二行\n"
+
+    def _one(self, tmp_path, left: bytes, right: bytes,
+             mode=T.CompareMode.CONTENT, **kw) -> T.EntryStatus:
+        lp, rp = tmp_path / "l", tmp_path / "r"
+        _mk_raw(str(lp), {"t.txt": left})
+        _mk_raw(str(rp), {"t.txt": right})
+        res = FolderScanner().compare(str(lp), str(rp), T.CompareOptions(mode=mode),
+                                      BUILT_IN["default"], **kw)
+        return res.rows[0].status
+
+    def test_gbk_vs_utf8_same_text_same_when_on(self, tmp_path):
+        # 字节数与字节均不同(14 vs 20):需越过大小门闩走慢路径
+        assert self._one(tmp_path, self.TEXT.encode("gbk"), self.TEXT.encode("utf-8"),
+                         ignore_codepage=True) is T.EntryStatus.SAME
+
+    def test_gbk_vs_utf8_same_text_different_by_default(self, tmp_path):
+        assert self._one(tmp_path, self.TEXT.encode("gbk"),
+                         self.TEXT.encode("utf-8")) is T.EntryStatus.DIFFERENT
+
+    def test_different_text_still_different_when_on(self, tmp_path):
+        assert self._one(tmp_path, "内容甲\n".encode("gbk"), "内容乙\n".encode("utf-8"),
+                         ignore_codepage=True) is T.EntryStatus.DIFFERENT
+
+    def test_binary_vs_binary_remains_different_when_on(self, tmp_path):
+        assert self._one(tmp_path, b"\x00\x01\x02payload", b"\x00\x99\x88payload",
+                         ignore_codepage=True) is T.EntryStatus.DIFFERENT
+
+    def test_text_vs_binary_remains_different_when_on(self, tmp_path):
+        assert self._one(tmp_path, "中文\n".encode("utf-8"), b"\x00\x01abc",
+                         ignore_codepage=True) is T.EntryStatus.DIFFERENT
+
+    def test_crlf_vs_lf_tolerated_when_on(self, tmp_path):
+        assert self._one(tmp_path, "第一行\r\n第二行\r\n".encode("gbk"),
+                         self.TEXT.encode("utf-8"),
+                         ignore_codepage=True) is T.EntryStatus.SAME
+
+    def test_binary_mode_ignores_codepage(self, tmp_path):
+        assert self._one(tmp_path, self.TEXT.encode("gbk"), self.TEXT.encode("utf-8"),
+                         mode=T.CompareMode.BINARY,
+                         ignore_codepage=True) is T.EntryStatus.DIFFERENT
+
+    def test_identical_bytes_skip_slow_path(self, tmp_path, monkeypatch):
+        calls: list[int] = []
+        monkeypatch.setattr("twinscope.core.scan.scanner._codepage_equal",
+                            lambda *a, **k: calls.append(1) or False)
+        assert self._one(tmp_path, b"abc\n", b"abc\n",
+                         ignore_codepage=True) is T.EntryStatus.SAME
+        assert calls == []  # 哈希相等短路,不进慢路径
+
+    def test_slow_path_only_on_hash_mismatch_pair(self, tmp_path, monkeypatch):
+        calls: list[int] = []
+        monkeypatch.setattr("twinscope.core.scan.scanner._codepage_equal",
+                            lambda *a, **k: calls.append(1) or True)
+        lp, rp = tmp_path / "l", tmp_path / "r"
+        _mk_raw(str(lp), {"same.txt": b"abc\n", "cp.txt": self.TEXT.encode("gbk")})
+        _mk_raw(str(rp), {"same.txt": b"abc\n", "cp.txt": self.TEXT.encode("utf-8")})
+        res = FolderScanner().compare(str(lp), str(rp),
+                                      T.CompareOptions(mode=T.CompareMode.CONTENT),
+                                      BUILT_IN["default"], ignore_codepage=True)
+        by = res.index_by_relpath()
+        assert res.rows[by["same.txt"]].status is T.EntryStatus.SAME
+        assert res.rows[by["cp.txt"]].status is T.EntryStatus.SAME
+        assert len(calls) == 1  # 仅哈希冲突对触发
+
+    def test_slow_path_not_invoked_when_off(self, tmp_path, monkeypatch):
+        calls: list[int] = []
+        monkeypatch.setattr("twinscope.core.scan.scanner._codepage_equal",
+                            lambda *a, **k: calls.append(1) or False)
+        assert self._one(tmp_path, self.TEXT.encode("gbk"),
+                         self.TEXT.encode("utf-8")) is T.EntryStatus.DIFFERENT
+        assert calls == []
+
+    def test_classify_entry_direct_codepage(self, tmp_path):
+        lp, rp = tmp_path / "l", tmp_path / "r"
+        _mk_raw(str(lp), {"t.txt": self.TEXT.encode("gbk")})
+        _mk_raw(str(rp), {"t.txt": self.TEXT.encode("utf-8")})
+        opt = T.CompareOptions(mode=T.CompareMode.CONTENT)
+        le = T.VfsEntry("t.txt", "t.txt", False, 14, 0)
+        re_ = T.VfsEntry("t.txt", "t.txt", False, 20, 0)
+        assert classify_entry(le, re_, opt, str(lp), str(rp),
+                              ignore_codepage=True) is T.EntryStatus.SAME
+        assert classify_entry(le, re_, opt, str(lp), str(rp)) is T.EntryStatus.DIFFERENT
