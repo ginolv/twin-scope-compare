@@ -1031,8 +1031,11 @@ class TextCompareView(QWidget):
 
     def _update_overview_viewport(self) -> None:
         """两侧概览条视口框随各自栏滚动同步(滚动/重排共用 _update_gutter_viewport 漏斗)。"""
+        # 复用已下发的域总数(bar._total)而非 v.visible_count():后者在折叠模式下
+        # 每次调用经 provider 物化 O(N) 列表,滚动热路径上不可接受(评审 Important)。
+        # 域同步点(_update_overview_domain)先于本漏斗,bar._total 恒为最新投影总数。
         for v, bar in ((self.left, self.bar_left), (self.right, self.bar_right)):
-            total = v.visible_count()
+            total = bar._total
             if total <= 0:
                 bar.set_viewport(0, -1)
                 continue
