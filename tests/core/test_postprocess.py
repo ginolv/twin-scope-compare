@@ -94,6 +94,14 @@ def test_pair_similar_threshold_boundary():
     assert pair_similar(mapping, _gl(la, rb), threshold=0.55) == {}
 
 
+def test_pair_similar_length_sweep_boundary():
+    """评审修正回归:长度比<0.5(hi>2·lo)但 ratio≥0.5 的行必须仍可配对
+    ('ab' vs 'ababa' ratio≈0.571——旧快速拒绝存在漏配区 [t, 2/3))。"""
+    la, rb = ["ab"], ["ababa"]
+    mapping = build_mapping([T.Hunk(0, 1, 0, 1)], 1, 1)
+    assert pair_similar(mapping, _gl(la, rb)) == {0: 0}
+
+
 def test_pair_similar_pairs_in_domain_and_one_to_one():
     """⑤ 配对号合法:键值均在替换块行域内,且一一对应。"""
     la, rb = ["abc", "xyz"], ["abd", "xyz", "www"]

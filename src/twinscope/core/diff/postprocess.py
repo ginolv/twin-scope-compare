@@ -13,10 +13,6 @@ from ..types import RowMapping
 # 块整块跳过(返回空配对),避免数千行的替换块导致秒级冻结。
 _MAX_REPLACE_BLOCK = 2000
 
-# 快速拒绝:两行长度比低于此值直接不配(SequenceMatcher.ratio 上界受短行长度钳制,
-# 长度悬殊时必然低于常规阈值,省去 O(len²) 比较)。
-_MIN_LEN_RATIO = 0.5
-
 
 def _changed_groups(mapping: list[RowMapping]) -> list[list[RowMapping]]:
     """mapping 按「连续且同 hunk 序号(≥0)」切段;-1(差异外)行是天然分隔。"""
@@ -125,8 +121,10 @@ def pair_similar(
 ) -> dict[int, int]:
     """相似行配对:替换块(hunk≥0 的连续行组)内 左行号→右行号,1:1 贪心。
 
-    相似度 = SequenceMatcher.ratio ≥ threshold(含边界);长度比 < 0.5 快速拒绝;
-    未配对行不在 dict。块内候选含位置配对行与填充行。纯后处理,不改 hunk 结构。
+    相似度 = SequenceMatcher.ratio ≥ threshold(含边界);快速拒绝用 ratio 的精确上界
+    2·lo/(lo+hi) < threshold(评审修正:长度比 <0.5 并非可靠上界——hi>2·lo 时 ratio
+    仍可达 2/3,存在漏配区 [threshold, 2/3));未配对行不在 dict。块内候选含位置配对行
+    与填充行。纯后处理,不改 hunk 结构。
     """
     pairs: dict[int, int] = {}
     for group in _changed_groups(mapping):
@@ -146,8 +144,10 @@ def pair_similar(
                     continue
                 b = get_line(False, ri)
                 lo, hi = sorted((len(a), len(b)))
-                if hi == 0 or lo / hi < _MIN_LEN_RATIO:
-                    continue  # 快速拒绝:长度比过低
+                # 快速拒绝:ratio = 2M/(lo+hi) 且 M≤lo ⇒ ratio ≤ 2·lo/(lo+hi);
+                # 上界低于阈值则必不配对(精确上界,无漏配区),省去 O(len²) 比较
+                if hi == 0 or 2 * lo / (lo + hi) < threshold:
+                    continue
                 r = SequenceMatcher(None, a, b).ratio()
                 if r >= threshold and (best_ri is None or r > best_r):
                     best_ri, best_r = ri, r
