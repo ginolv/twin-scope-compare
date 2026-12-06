@@ -52,6 +52,7 @@ from .setup_dialogs import (
     TextCompareSetupDialog,
     TripleFileSetupDialog,
 )
+from .sync_dialog import SYNC_MENU_ITEMS, SyncDialog
 from .theme import THEMES, apply_theme, view_colors
 
 ORG = "TwinScope"
@@ -230,6 +231,10 @@ class MainWindow(QMainWindow):
             act.setEnabled(is_folder)
             act.setChecked(cur.filter_state[i] if is_folder else True)
             act.blockSignals(False)
+        # 同步(phase5 T2):写操作仅 FolderSession 会话启用(isinstance 显式门控)
+        can_sync = isinstance(cur, FolderSession)
+        for act in self._sync_actions.values():
+            act.setEnabled(can_sync)
         # 分组切换(phase3 T3 增补①):仅 HEX 会话启用;勾选态随当前视图分组同步
         # (HEX 以外其余动作矩阵经能力位/isinstance 守卫天然归位,零改动)
         is_hex = isinstance(cur, HexSession)
@@ -476,6 +481,18 @@ class MainWindow(QMainWindow):
             self._filter_actions.append(act)
             m_filter.addAction(act)
 
+        # 同步(phase5 T2):四动作×双方向 8 项;仅 FolderSession 启用
+        # (_update_action_context 门控);文案与 SyncAction 映射单一事实源
+        # SYNC_MENU_ITEMS(sync_dialog 模块),触发 → SyncDialog 预演/执行
+        m_sync = m_view.addMenu("同步")
+        self._sync_menu = m_sync
+        self._sync_actions: dict[str, QAction] = {}
+        for key, label, _action in SYNC_MENU_ITEMS:
+            act = QAction(label, self)
+            act.triggered.connect(lambda _=False, k=key: self._open_sync_dialog(k))
+            self._sync_actions[key] = act
+            m_sync.addAction(act)
+
     def _build_toolbar(self) -> None:
         tb = self.addToolBar("主工具栏")
         tb.setMovable(False)
@@ -547,6 +564,21 @@ class MainWindow(QMainWindow):
         if isinstance(cur, FolderSession):
             same, diff, lo, ro = (a.isChecked() for a in self._filter_actions)
             cur.filter_state = (same, diff, lo, ro)
+
+    def _open_sync_dialog(self, key: str) -> None:
+        """同步(phase5 T2):当前 FolderSession → SyncDialog 预演/执行。
+
+        对话框关闭后:apply 已启动过(executed,含完成/失败/取消)→ 直接触发重扫
+        (FolderSession.reload:恢复展开/选中态;申报选择「直接 rerun」而非仅提示 F5)。
+        """
+        cur = self._current_session()
+        if not isinstance(cur, FolderSession):
+            return
+        action = next(a for k, _label, a in SYNC_MENU_ITEMS if k == key)
+        dlg = SyncDialog(cur, action, parent=self)
+        dlg.exec()
+        if dlg.executed:
+            cur.reload("both")
 
     def _next_diff(self) -> None:
         cur = self._current_session()
