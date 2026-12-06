@@ -108,6 +108,11 @@ class ImageSessionView(SessionView):
         self._result = result
         self._render()
 
+    def set_colors(self, colors: ViewColors) -> None:
+        """颜色定制广播(四期 T5):换差异叠色角色并按缓存数组即时重渲染。"""
+        self._colors = colors
+        self._render()
+
     def set_error(self, msg: str) -> None:
         self._left = self._right = self._result = None
         self.canvas.setText(msg)

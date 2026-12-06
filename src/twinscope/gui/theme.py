@@ -105,6 +105,16 @@ def resolve(name: str) -> str:
     return "dark" if app.palette().color(QPalette.ColorRole.Window).lightness() < 128 else "light"
 
 
+def base_colors(name: str) -> ViewColors:
+    """无覆盖的主题基础色板(明/暗模块单例,身份稳定)。
+
+    与 view_colors 的差别:不读 QSettings 覆盖。供写侧 UI(T5 取色对话框)作
+    「恢复默认」的目标值——defaults 必须是纯净主题值,否则对话框打开时既有覆盖
+    会被烤进 defaults,重置后编辑框/色块仍显示旧覆盖值而非主题默认。
+    """
+    return _DARK if resolve(name) == "dark" else _LIGHT
+
+
 def color_override(role: str) -> str | None:
     """读单角色覆盖色(QSettings ``appearance/color/<role>``;经 _settings 统一漏斗)。
 
@@ -119,6 +129,24 @@ def color_override(role: str) -> str | None:
         return None
     s = str(v).strip()
     return s or None
+
+
+def set_color_override(role: str, value: str | None) -> None:
+    """写/清单角色覆盖色(四期 T5 写侧;读侧即 color_override + view_colors 应用)。
+
+    与 color_override 同经 ``mw._settings`` 统一漏斗(懒导入防环导入,测试隔离与
+    TWINSCOPE_SETTINGS_DIR 改道免费获得);``None``/空白 = 删键 = 恢复主题默认。
+    **格式校验归调用方**(取色对话框 QColorDialog + 十六进制输入 QColor.isValid),
+    本函数不校验色值——与读侧「不校验」对称,垃圾值仍不入盘是写侧职责。
+    """
+    from .main_window import _settings  # 懒导入:同 color_override
+
+    s = _settings()
+    key = f"appearance/color/{role}"
+    if value is None or not str(value).strip():
+        s.remove(key)
+    else:
+        s.setValue(key, str(value).strip())
 
 
 def view_colors(name: str) -> ViewColors:

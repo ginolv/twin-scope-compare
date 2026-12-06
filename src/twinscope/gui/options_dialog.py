@@ -1,9 +1,16 @@
-"""选项对话框:五类设置,即时预览,OK 持久化,取消回滚(FR-14-07 + 四期键面)。"""
+"""选项对话框:五类设置,即时预览,OK 持久化,取消回滚(FR-14-07 + 四期键面)。
+
+四期 T5(FR-14-08 UI 面):外观页颜色定制三子 tab(文件夹视图/文件视图/图片比较)。
+颜色覆盖不进 OPTION_DEFAULTS(逐角色动态键 ``appearance/color/<role>``):合法色值
+编辑即时落 QSettings(预览态),取消按构造期颜色快照恢复,确定由主窗广播刷新开视图。
+"""
 from __future__ import annotations
 
-from PySide6.QtGui import QFont
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QCheckBox,
+    QColorDialog,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -15,11 +22,23 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QPushButton,
     QRadioButton,
     QSpinBox,
     QStackedWidget,
+    QTabWidget,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
+)
+
+from .theme import (
+    ViewColors,
+    base_colors,
+    color_override,
+    set_color_override,
+    text_fits,
 )
 
 OPTION_DEFAULTS: dict[str, object] = {
@@ -60,6 +79,46 @@ _TOOLBAR_LABELS = (("icon", "仅图标"), ("icon_text", "图标+文字"), ("text
 _WS_MODE_LABELS = (("compare", "不忽略"), ("collapse", "折叠空白"), ("all", "删除全部空白"))
 _WS_MODE_INDEX = {"compare": 0, "collapse": 1, "all": 2}
 
+# 颜色角色 → 三子页分配表(四期 T5;= T4 盘点 18 角色按消费视图归组):
+# kind ∈ {"fg" 文字色, "bg" 背景色}(T4 角色语义;BC 双控件不硬凑,单值角色单控件)
+_COLOR_GROUPS: dict[str, tuple[str, list[tuple[str, list[tuple[str, str, str]]]]]] = {
+    "folder": ("文件夹视图", [
+        ("比较颜色", [
+            ("folder_status_different", "fg", "状态:内容不同"),
+            ("folder_status_left_only", "fg", "状态:仅左侧"),
+            ("folder_status_right_only", "fg", "状态:仅右侧"),
+            ("folder_status_error", "fg", "状态:错误"),
+            ("folder_aggregate", "fg", "目录聚合含差异"),
+        ]),
+    ]),
+    "file": ("文件视图", [
+        ("比较颜色", [
+            ("hunk_left", "bg", "差异块(左)"),
+            ("hunk_right", "bg", "差异块(右)"),
+            ("hunk_both", "bg", "差异块(双侧)"),
+            ("inline_left", "bg", "行内差异(左)"),
+            ("inline_right", "bg", "行内差异(右)"),
+            ("moved", "bg", "移动的区块"),
+            ("hex_diff_fg", "fg", "十六进制差异字节"),
+        ]),
+        ("文本与界面", [
+            ("bg", "bg", "编辑区背景"),
+            ("fg", "fg", "文本前景"),
+            ("lineno", "fg", "行号"),
+            ("sel", "bg", "选区"),
+            ("gutter_bg", "bg", "装订线背景"),
+        ]),
+    ]),
+    "image": ("图片比较", [
+        ("比较颜色", [
+            ("image_diff_box", "bg", "差异像素叠色"),
+        ]),
+    ]),
+}
+_ALL_COLOR_ROLES = [role for _, groups in _COLOR_GROUPS.values()
+                    for _, roles in groups for role, _, _ in roles]
+_KIND_LABELS = {"fg": "文字色", "bg": "背景色"}
+
 
 def ws_mode_to_bools(mode: str) -> tuple[bool, bool]:
     """空白处理三态 → (text/ignore_whitespace, text/ignore_all_whitespace) 两 bool。"""
@@ -71,6 +130,158 @@ def ws_mode_to_bools(mode: str) -> tuple[bool, bool]:
 def bools_to_ws_mode(ignore_ws: bool, ignore_all: bool) -> str:
     """两 bool → 三态;存量脏数据(all=True 且 ws=False)按 all 归位。"""
     return "all" if ignore_all else ("collapse" if ignore_ws else "compare")
+
+
+class ColorRolePage(QWidget):
+    """颜色定制子页:左角色分组树(值列随覆盖刷新),右选中角色取色控件。
+
+    取色控件 = 色块预览按钮(点击弹 QColorDialog)+ QLineEdit 十六进制直输;
+    写侧校验(四期 T4 约束):经 QColor.isValid,非法输入不落盘仅红字提示,
+    合法值经 ``on_change(role, value)`` 回调即时写 QSettings(预览态)。
+    文字色/背景色单控件按选中角色语义切换标签(角色均为单值色,申报不硬凑双控件)。
+    """
+
+    def __init__(self, groups, defaults: ViewColors, on_change, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._defaults = defaults
+        self._on_change = on_change
+        self._roles: list[str] = []
+        self._kind: dict[str, str] = {}
+        self._label: dict[str, str] = {}
+        self._item_of: dict[str, QTreeWidgetItem] = {}
+        self._current: str | None = None
+        self._loading = False  # 程序化回填编辑框时抑制 textChanged 落盘
+
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.setColumnCount(2)
+        self.tree.setColumnWidth(0, 150)
+        for group, roles in groups:
+            top = QTreeWidgetItem([group, ""])
+            top.setFlags(top.flags() & ~Qt.ItemFlag.ItemIsSelectable)  # 分组仅作标题
+            self.tree.addTopLevelItem(top)
+            for role, kind, label in roles:
+                self._roles.append(role)
+                self._kind[role] = kind
+                self._label[role] = label
+                child = QTreeWidgetItem([label, ""])
+                child.setData(0, Qt.ItemDataRole.UserRole, role)
+                top.addChild(child)
+                self._item_of[role] = child
+        self.tree.currentItemChanged.connect(self._on_select)
+
+        self.role_label = QLabel()
+        self.kind_label = QLabel()
+        self.swatch = QPushButton()
+        self.swatch.setFixedWidth(72)
+        self.swatch.setToolTip("点击选取颜色")
+        self.editor = QLineEdit()
+        self.editor.setPlaceholderText("#RRGGBB")
+        self.hint = QLabel("")
+        self.hint.setStyleSheet("color:#d32f2f;")
+        row = QHBoxLayout()
+        row.addWidget(self.kind_label)
+        row.addWidget(self.swatch)
+        row.addWidget(self.editor, 1)
+        col = QVBoxLayout()
+        col.addWidget(self.role_label)
+        col.addLayout(row)
+        col.addWidget(self.hint)
+        col.addStretch()
+
+        lay = QHBoxLayout(self)
+        lay.addWidget(self.tree, 1)
+        lay.addLayout(col, 1)
+
+        self.editor.textChanged.connect(self._on_hex_edited)
+        self.swatch.clicked.connect(self._pick_color)
+        self.tree.setCurrentItem(self.tree.topLevelItem(0).child(0))  # 选中首角色 → 右侧填充
+
+    # ---- 访问器(测试/外部用) ----
+    def roles(self) -> list[str]:
+        return list(self._roles)
+
+    def current_role(self) -> str | None:
+        return self._current
+
+    def select(self, role: str) -> None:
+        """选中角色(测试/外部编程入口):等价于树点击。"""
+        self.tree.setCurrentItem(self._item_of[role])
+
+    def effective_value(self, role: str) -> str:
+        """显示值 = 覆盖优先,否则主题默认。"""
+        return color_override(role) or getattr(self._defaults, role)
+
+    # ---- 值刷新(不回写编辑框,免打断输入) ----
+    def refresh_role(self, role: str) -> None:
+        ov = color_override(role)
+        val = self.effective_value(role)
+        self._item_of[role].setText(1, ("* " if ov else "") + val)
+        if self._current == role:
+            self._set_swatch(val)
+
+    def refresh_all(self) -> None:
+        for role in self._roles:
+            self.refresh_role(role)
+        if self._current is not None:
+            self._populate_editor(self._current)
+
+    def reset_role(self, role: str) -> None:
+        """重置单角色:删覆盖键并回填主题默认值(编辑框/色块/树值列同步)。"""
+        set_color_override(role, None)
+        if self._current == role:
+            self._populate_editor(role)
+        self.refresh_role(role)
+
+    # ---- 内部 ----
+    def _populate_editor(self, role: str) -> None:
+        self._loading = True
+        try:
+            self.editor.setText(self.effective_value(role))
+            self.hint.setText("")
+        finally:
+            self._loading = False
+
+    def _set_swatch(self, value: str) -> None:
+        self.swatch.setStyleSheet(
+            f"QPushButton {{ background-color: {value}; color: {text_fits(value)}; }}")
+        self.swatch.setText(value)
+
+    def _on_select(self, cur: QTreeWidgetItem | None, _prev) -> None:
+        role = cur.data(0, Qt.ItemDataRole.UserRole) if cur is not None else None
+        self._current = role
+        if role is None:
+            self.role_label.setText("")
+            self.kind_label.setText("")
+            return
+        self.role_label.setText(self._label[role])
+        self.kind_label.setText(_KIND_LABELS[self._kind[role]])
+        self._populate_editor(role)
+        self._set_swatch(self.effective_value(role))
+
+    def _on_hex_edited(self, text: str) -> None:
+        if self._loading or self._current is None:
+            return
+        s = text.strip()
+        if not s:
+            self.hint.setText("")  # 清空输入不写不清:恢复默认走「重置」(申报)
+            return
+        c = QColor(s)
+        if not c.isValid():  # 写侧校验:非法不落盘(T4 约束)
+            self.hint.setText("无效颜色值(十六进制,如 #1e1e1e)")
+            return
+        self.hint.setText("")
+        value = c.name(QColor.NameFormat.HexArgb) if c.alpha() < 255 else c.name()
+        self._on_change(self._current, value)
+        self.refresh_role(self._current)
+
+    def _pick_color(self) -> None:
+        if self._current is None:
+            return
+        c = QColorDialog.getColor(
+            QColor(self.effective_value(self._current)), self, "选择颜色")
+        if c.isValid():  # 用户取消 → 非法 → 零变更
+            self.editor.setText(c.name())
 
 
 class OptionsDialog(QDialog):
@@ -86,7 +297,7 @@ class OptionsDialog(QDialog):
     def __init__(self, snapshot: dict, on_preview=None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("选项")
-        self.setMinimumSize(680, 440)
+        self.setMinimumSize(760, 560)
         self._on_preview = on_preview
         self._options = dict(OPTION_DEFAULTS)
         # snapshot 可注入扩展键 appearance/theme(与 OPTION_DEFAULTS 并行,主题沿用主窗口 "theme" 键)
@@ -122,6 +333,15 @@ class OptionsDialog(QDialog):
         self._build_folder_page()
         self._build_filetypes_page()
         self.category_list.setCurrentRow(0)
+
+        # 颜色覆盖回滚(四期 T5,申报方案):颜色键不走 _options 快照(非
+        # OPTION_DEFAULTS 键),构造期另立颜色快照,取消/Esc/关窗时恢复原 QSettings 值。
+        # 连接顺序在 _emit_result 之前:rejected 时先回滚 QSettings 再广播构造快照,
+        # 广播中的 _set_theme → view_colors 读到的即已回滚的覆盖(主窗 _colors 不残留在途色)
+        self._color_snapshot = {role: color_override(role) for role in _ALL_COLOR_ROLES}
+        # 回滚槽先于 _emit_result 连接:rejected 时先恢复 QSettings 再广播构造快照,
+        # 广播中的 _set_theme → view_colors 读到的即已回滚的覆盖(主窗 _colors 不残留在途色)
+        self.rejected.connect(self._restore_color_snapshot)
 
         self.accepted.connect(lambda: self._emit_result(save=True))
         self.rejected.connect(lambda: self._emit_result(save=False, snapshot=True))
@@ -211,6 +431,30 @@ class OptionsDialog(QDialog):
         self.spin_fold_threshold.valueChanged.connect(
             lambda v: self._set("appearance/fold_threshold", int(v), preview=True)
         )
+
+        # 颜色定制三子页(四期 T5;FR-14-08 UI 面):文件夹视图/文件视图/图片比较
+        # 默认值 = 无覆盖基础色板(base_colors;view_colors 会套用既有覆盖,重置后
+        # 将回退到旧覆盖值而非主题默认——必须用纯净单例),resolved 主题在重开对话框时更新
+        self.color_tabs = QTabWidget()
+        self._color_pages: dict[str, ColorRolePage] = {}
+        defaults = base_colors("system")
+        for key, (title, groups) in _COLOR_GROUPS.items():
+            page = ColorRolePage(groups, defaults, self._on_color_change)
+            self._color_pages[key] = page
+            self.color_tabs.addTab(page, title)
+        h5 = QHBoxLayout()
+        self.btn_color_reset = QPushButton("重置")
+        self.btn_color_reset.setToolTip("清除当前选中角色的颜色覆盖(恢复主题默认)")
+        self.btn_color_reset_all = QPushButton("全部恢复默认")
+        self.btn_color_reset_all.setToolTip("清除全部颜色覆盖(取消对话框仍可回滚)")
+        h5.addWidget(self.btn_color_reset)
+        h5.addWidget(self.btn_color_reset_all)
+        h5.addStretch()
+        lay.addLayout(h5)
+        lay.addWidget(self.color_tabs, 1)
+        # 先赋值后连线(构造期不触发写入)
+        self.btn_color_reset.clicked.connect(self._on_color_reset)
+        self.btn_color_reset_all.clicked.connect(self._on_color_reset_all)
         lay.addStretch()
 
     def _build_text_page(self) -> None:
@@ -396,6 +640,34 @@ class OptionsDialog(QDialog):
         self._options[key] = value
         if self._on_preview is not None:
             self._on_preview(dict(self._options))
+
+    # ---- 颜色定制(四期 T5):写侧校验后即时落 QSettings(预览态),取消快照回滚 ----
+    def color_page(self, key: str) -> ColorRolePage:
+        """颜色子页访问器(测试/外部用):key ∈ {"folder", "file", "image"}。"""
+        return self._color_pages[key]
+
+    def _on_color_change(self, role: str, value: str) -> None:
+        """合法色值落盘:即时写 QSettings(预览态);不触发 on_preview(简化申报:
+        预览反馈止于对话框色块,开视图在确定时统一广播刷新,取消走颜色快照回滚)。"""
+        set_color_override(role, value)
+
+    def _on_color_reset(self) -> None:
+        """重置当前子页当前选中角色(删该键 = 恢复主题默认)。"""
+        page = self.color_tabs.currentWidget()
+        if isinstance(page, ColorRolePage) and page.current_role() is not None:
+            page.reset_role(page.current_role())
+
+    def _on_color_reset_all(self) -> None:
+        """全部恢复默认:清全部 appearance/color/* 键(取消对话框仍可快照回滚)。"""
+        for page in self._color_pages.values():
+            for role in page.roles():
+                set_color_override(role, None)
+            page.refresh_all()
+
+    def _restore_color_snapshot(self) -> None:
+        """取消/Esc/关窗 → 颜色覆盖恢复构造期快照:未设角色删键,已设角色回写原值。"""
+        for role, value in self._color_snapshot.items():
+            set_color_override(role, value)
 
     def result_options(self) -> dict:
         return dict(self._options)

@@ -225,6 +225,15 @@ class TextEditorView(SessionView):
         self._hl_on = bool(on)
         self._apply_side_languages()
 
+    def set_colors(self, colors: ViewColors) -> None:
+        """颜色定制广播(四期 T5):缓存 + 语法配色按主题重取 + 既有差异重染色。"""
+        self._colors = colors
+        self._hl_palette = highlight_palette(theme_name_of(colors))
+        for hl in self._highlighters.values():
+            hl.set_palette(self._hl_palette)
+        if self._last_result is not None:
+            self._apply_highlights(self._last_result)
+
     def _recompute(self) -> None:
         result = compare(
             self.left_edit.toPlainText(), self.right_edit.toPlainText(), self._rules

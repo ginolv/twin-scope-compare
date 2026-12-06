@@ -144,6 +144,10 @@ class FolderSession(SessionView):
     def set_result(self, result) -> None:
         self.folder_view.set_result(result)
 
+    def set_colors(self, colors: ViewColors) -> None:
+        """颜色定制广播(四期 T5):转发 FolderView(模型重置刷新,展开态恢复)。"""
+        self.folder_view.set_colors(colors)
+
     def reload(self, side: str = "both") -> None:
         """重扫目录(忽略 side);先捕获展开/选中状态,新结果到达后恢复。"""
         self.folder_view.begin_state_capture()
@@ -537,6 +541,14 @@ class TextCompareSession(SessionView):
         elif self.editor_view is not None:
             self.editor_view.set_display(sw, wr, tw)
 
+    def set_colors(self, colors: ViewColors) -> None:
+        """颜色定制广播(四期 T5):缓存(路由重建复用)+ 转发当前路由视图。"""
+        self._colors = colors
+        if self.text_view is not None:
+            self.text_view.set_colors(colors)
+        if self.editor_view is not None:
+            self.editor_view.set_colors(colors)
+
     def jump_diff(self, direction: int) -> int | None:
         if self.text_view is None:
             return None
@@ -748,6 +760,11 @@ class TripleSession(SessionView):
         """显示控制(Task 6):三栏均为 DiffTextView,继承 set_display。"""
         self.triple_view.set_display(show_ws, wrap, tab_w)
 
+    def set_colors(self, colors: ViewColors) -> None:
+        """颜色定制广播(四期 T5):缓存 + 转发三栏。"""
+        self._colors = colors
+        self.triple_view.set_colors(colors)
+
     def reload(self, side: str = "both") -> None:
         """三方重载:无单侧语义,三侧 file 来源一律经 worker 重读重比。"""
         self.rerunRequested.emit()
@@ -792,6 +809,12 @@ class TableSession(SessionView):
     def set_font(self, family: str, size: int) -> None:
         if self.table_view is not None:
             self.table_view.set_font(family, size)
+
+    def set_colors(self, colors: ViewColors) -> None:
+        """颜色定制广播(四期 T5):缓存 + 转发表格视图。"""
+        self._colors = colors
+        if self.table_view is not None:
+            self.table_view.set_colors(colors)
 
 
 class HexSession(SessionView):
@@ -848,6 +871,12 @@ class HexSession(SessionView):
     def set_font(self, family: str, size: int) -> None:
         if self.hex_view is not None:
             self.hex_view.set_font(family, size)
+
+    def set_colors(self, colors: ViewColors) -> None:
+        """颜色定制广播(四期 T5):缓存 + 转发十六进制视图。"""
+        self._colors = colors
+        if self.hex_view is not None:
+            self.hex_view.set_colors(colors)
 
     def cleanup(self) -> None:
         """tab 关闭:close 当前 HexDiffResult(结果持两侧 reader)。"""

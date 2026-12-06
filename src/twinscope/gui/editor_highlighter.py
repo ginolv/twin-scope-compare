@@ -71,6 +71,12 @@ class EditorHighlighter(QSyntaxHighlighter):
         self._enabled = enabled
         self.rehighlight()
 
+    def set_palette(self, palette: dict[str, str]) -> None:
+        """换配色(四期 T5 颜色广播):重建前景格式并 rehighlight(语言不变)。"""
+        self._palette = palette
+        self._formats = {k: self._fmt(c) for k, c in palette.items()}
+        self.rehighlight()
+
     def highlightBlock(self, text: str) -> None:
         if not self._enabled or self._lexer is None:
             return

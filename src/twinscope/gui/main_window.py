@@ -534,6 +534,9 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             apply_theme(app, name)
+        # 主题变化即重建解析色板(含 QSettings 覆盖):新建会话按新主题取色(四期 T5;
+        # 原实现仅启动时建一次,换主题后新建会话沿用旧主题色板——相邻修正随 T5 落地)
+        self._colors = view_colors(self._theme)
         for n, act in self._theme_actions.items():
             act.setChecked(n == name)
         if save:
@@ -576,6 +579,13 @@ class MainWindow(QMainWindow):
             if hasattr(s, "set_display_options"):
                 s.set_display_options(sw, wr, tw)
         if save:
+            # 颜色定制广播(四期 T5):仅确定时按 QSettings 覆盖重建 ViewColors 并套用
+            # 全部开视图(颜色键在对话框预览态已落盘,读侧经 view_colors 漏斗);
+            # 预览态不广播(简化申报:改色反馈止于对话框色块,取消不扰动开视图)
+            self._colors = view_colors(self._theme)
+            for s in self._sessions:
+                if hasattr(s, "set_colors"):
+                    s.set_colors(self._colors)
             s = _settings()
             for key in OPTION_DEFAULTS:
                 s.setValue(key, opts.get(key, OPTION_DEFAULTS[key]))
