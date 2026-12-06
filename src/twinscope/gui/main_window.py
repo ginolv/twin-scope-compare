@@ -29,6 +29,7 @@ from ..core.table import TableDiffResult, align_tables, parse_table
 from ..core.types import CompareMode, CompareOptions, DiffOptions
 from .app_icon import build_icon
 from .home import HomeWidget
+from .icons import action_icon
 from .image_view import ImageSessionView
 from .options_dialog import OPTION_DEFAULTS, OptionsDialog
 from .session import (
@@ -144,6 +145,7 @@ class MainWindow(QMainWindow):
         self._build_toolbar()
         self.statusBar().showMessage("就绪")
         self._set_theme(self._theme, save=False)
+        self._refresh_icons()  # palette 就绪后重建程序化图标(工具栏+卡片)
         self._apply_options(load_options())  # 启动即套用持久化外观(工具栏样式/字体)
         self._update_action_context()
         self._install_shortcuts()
@@ -498,7 +500,24 @@ class MainWindow(QMainWindow):
         self.act_reload = QAction("重新加载", self)
         self.act_reload.triggered.connect(lambda: self._reload_current("both"))
         tb.addAction(self.act_reload)
+        # 程序化图标(用户报告:工具栏/卡片未添加图标支持):单一定义点 icons.py,
+        # 颜色随 palette;主题切换经 _refresh_icons 重建
+        self._icon_actions = (
+            ("new", act_home), ("compare", self.act_compare), ("edit", self.act_edit),
+            ("save", self.act_save), ("copy_right", self.act_copy_lr),
+            ("copy_left", self.act_copy_rl), ("prev", self.act_prev_diff),
+            ("next", self.act_next_diff), ("expand", self.act_expand_all),
+            ("collapse", self.act_collapse_all), ("reload", self.act_reload),
+        )
+        self.act_home = act_home  # 图标刷新映射需要引用
+        self._refresh_icons()
         self._toolbar = tb
+
+    def _refresh_icons(self) -> None:
+        """按当前 palette 重建工具栏动作与首页卡片图标(主题切换时调用)。"""
+        for key, act in self._icon_actions:
+            act.setIcon(action_icon(key))
+        self.home.refresh_icons()
 
     def _run_current_compare(self) -> None:
         cur = self._current_session()
@@ -541,6 +560,7 @@ class MainWindow(QMainWindow):
         self._colors = view_colors(self._theme)
         for n, act in self._theme_actions.items():
             act.setChecked(n == name)
+        self._refresh_icons()  # 程序化图标随 palette 重绘(明暗文字色)
         if save:
             _settings().setValue("theme", name)
 

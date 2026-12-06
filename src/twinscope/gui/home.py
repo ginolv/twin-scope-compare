@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+
+from .icons import card_icon
 
 CARDS = (("folder", "文件夹比较", "递归比较两个目录\n双击文件在新标签打开文件比较"),
          ("text", "文件比较", "并排对比两个文件的逐行差异"),
@@ -55,6 +57,12 @@ class HomeWidget(QWidget):
         row.addStretch()
         lay.addLayout(row)
         self._title_font_size = 20
+
+    def refresh_icons(self) -> None:
+        """卡片程序化图标(用户报告:卡片未添加图标支持);随主题由主窗刷新重建。"""
+        for key, b in self._cards.items():
+            b.setIcon(card_icon(key))
+            b.setIconSize(QSize(48, 48))
 
     def set_font(self, family: str, size: int) -> None:
         for b in self._cards.values():
