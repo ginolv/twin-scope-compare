@@ -189,6 +189,8 @@ class MainWindow(QMainWindow):
                 SideSource.file(lp), SideSource.file(rp),
                 kind=SessionKind.TEXT, title_hint=os.path.basename(lp),
             ))
+            # 四期 T7 下钻路由:图片扩展名命中 → IMAGE 会话直建(扩展现有入口)
+            view.openImageCompare.connect(lambda lp, rp: self._create_image_session(lp, rp))
             view._confirm_rescan = False  # 拖放重设根目录才需要确认,初始无需
         if isinstance(view, TextCompareSession):
             view.set_drop_handler(lambda side, path, v=view: self._on_text_side_dropped(v, side, path))
@@ -578,6 +580,17 @@ class MainWindow(QMainWindow):
         for s in self._sessions:
             if hasattr(s, "set_display_options"):
                 s.set_display_options(sw, wr, tw)
+        # 行内差异选项广播(四期 T7):粒度换挡重建 span 缓存 + 显示开关;
+        # Tab 空格套编辑器路由(富视图只读,会话仅缓存)
+        g = str(opts.get("text/inline_granularity", "word"))
+        si = bool(opts.get("text/show_inline", True))
+        for s in self._sessions:
+            if hasattr(s, "set_inline_options"):
+                s.set_inline_options(g, si)
+        ts = bool(opts.get("text/tab_inserts_spaces", False))
+        for s in self._sessions:
+            if hasattr(s, "set_tab_spaces"):
+                s.set_tab_spaces(ts)
         if save:
             # 颜色定制广播(四期 T5):仅确定时按 QSettings 覆盖重建 ViewColors 并套用
             # 全部开视图(颜色键在对话框预览态已落盘,读侧经 view_colors 漏斗);
@@ -606,6 +619,15 @@ class MainWindow(QMainWindow):
                 bool(o["appearance/wrap"]),
                 int(o["appearance/tab_width"]),
             )
+
+    def _apply_inline_options(self, session) -> None:
+        """新会话按当前持久化选项套用行内差异粒度/开关与 Tab 空格(四期 T7;同上模式)。"""
+        o = load_options()
+        if hasattr(session, "set_inline_options"):
+            session.set_inline_options(
+                str(o["text/inline_granularity"]), bool(o["text/show_inline"]))
+        if hasattr(session, "set_tab_spaces"):
+            session.set_tab_spaces(bool(o["text/tab_inserts_spaces"]))
 
     def _open_options(self) -> None:
         opts = load_options()
@@ -666,10 +688,15 @@ class MainWindow(QMainWindow):
                       if defaults["folder/default_mode"] == "content" else CompareMode.BINARY),
                 tolerance_sec=float(defaults["folder/tolerance_sec"]),
             )
+            # 四期 T7:扫描面快照同处钉住(包含子目录/忽略代码页);F5 重扫沿用
+            session.recursive = bool(defaults["folder/include_subdirs"])
+            session.ignore_codepage = bool(defaults["folder/ignore_codepage"])
         opt = session.opt
         rules = BUILT_IN["default"]
         worker = Worker(
-            lambda token, progress: scanner.compare(l_root, r_root, opt, rules, token, progress)
+            lambda token, progress: scanner.compare(
+                l_root, r_root, opt, rules, token, progress,
+                recursive=session.recursive, ignore_codepage=session.ignore_codepage)
         )
         worker.progressed.connect(lambda d, t, m: self.statusBar().showMessage(m))
         worker.done.connect(lambda res, g=gen, s=session: self._folder_done(res, g, s))
@@ -718,14 +745,18 @@ class MainWindow(QMainWindow):
             return
         l_src, r_src = resolved
         rules = self._session_rules()
+        defaults = load_options()  # 四期 T7:比较策略快照(创建时;会话 params 承载)
         base = "文件比较" if kind is SessionKind.TEXT else "文本比较"
         session = TextCompareSession(
             self._colors, l_src, r_src, kind=kind,
             title=title_hint or self._title_for(kind, base),
             rules=rules, opt=opt,
+            detect_moves=bool(defaults["text/detect_moves"]),
+            similar_lines=bool(defaults["text/similar_lines"]),
         )
         self._add_session(session)
         self._apply_display_options(session)  # Task 6:创建即按持久化选项套用
+        self._apply_inline_options(session)  # 四期 T7:行内粒度/开关 + Tab 空格
         if is_rich_route(l_src, r_src):
             session.rerunRequested.emit()  # 富视图:worker 重比
         # 编辑器路由:视图已按载荷预填并实时 diff,无需 worker
@@ -793,6 +824,7 @@ class MainWindow(QMainWindow):
         )
         self._add_session(session)
         self._apply_display_options(session)  # Task 6:创建即按持久化选项套用
+        self._apply_inline_options(session)  # 四期 T7:行内粒度/开关(三栏富视图)
         session.rerunRequested.emit()  # 创建即比较(与双文件一致)
 
     def _run_triple_session(self, session: TripleSession) -> None:
@@ -984,6 +1016,7 @@ class MainWindow(QMainWindow):
         if not is_rich_route(session.l_src, session.r_src):
             return  # 编辑器路由:视图内实时 diff,无 worker
         l_src, r_src, opt, rules = session.l_src, session.r_src, session.opt, session.rules
+        dm, sl = session.detect_moves, session.similar_lines  # 四期 T7:创建时快照透传
         self._worker_cleanup()
         self._generation += 1
         gen = self._generation
@@ -991,7 +1024,8 @@ class MainWindow(QMainWindow):
         # 含 clipboard/blank 侧的会话不进(重开不可重现)
         for src in (l_src, r_src):
             push_recent("text", src.value)
-        worker = Worker(lambda token, progress: self._text_task(l_src, r_src, opt, rules, token))
+        worker = Worker(lambda token, progress: self._text_task(
+            l_src, r_src, opt, rules, token, dm, sl))
         worker.progressed.connect(lambda d, t, m: self.statusBar().showMessage(m))
         worker.done.connect(lambda res, g=gen, s=session: self._text_done(res, g, s))
         worker.failed.connect(lambda m, g=gen, s=session: self._text_failed(m, g, s))
@@ -1001,11 +1035,18 @@ class MainWindow(QMainWindow):
         worker.start()
 
     @staticmethod
-    def _text_task(l_src: SideSource, r_src: SideSource, opt: DiffOptions, rules, token) -> tuple:
-        """比较并随结果携带两侧原文/编码/主流换行(Task 3 契约扩展;终审 I1 加 EOL)。"""
+    def _text_task(l_src: SideSource, r_src: SideSource, opt: DiffOptions, rules, token,
+                   detect_moves: bool = False, similar_pairs: bool = False) -> tuple:
+        """比较并随结果携带两侧原文/编码/主流换行(Task 3 契约扩展;终审 I1 加 EOL)。
+
+        四期 T7:创建会话时钉住的 detect_moves/similar_lines 经此透传引擎
+        (keyword-only;False=零调用 no-op,引擎后处理字段保持空默认)。
+        """
         lt = load_text_side(l_src.value, opt, token) if l_src.kind == "file" else (l_src.value or "", "clipboard")
         rt = load_text_side(r_src.value, opt, token) if r_src.kind == "file" else (r_src.value or "", "clipboard")
-        return (compare(lt[0], rt[0], rules, opt, token), lt[0], rt[0], lt[1], rt[1],
+        return (compare(lt[0], rt[0], rules, opt, token,
+                        detect_moves=detect_moves, similar_pairs=similar_pairs),
+                lt[0], rt[0], lt[1], rt[1],
                 dominant_eol(lt[0]), dominant_eol(rt[0]))
 
     def _text_done(self, payload, gen: int, session: TextCompareSession) -> None:

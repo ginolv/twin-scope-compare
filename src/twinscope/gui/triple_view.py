@@ -87,6 +87,11 @@ class TripleTextView(QWidget):
         for v in self.panes:
             v.set_display(show_ws, wrap, tab_w)
 
+    def set_inline_options(self, granularity: str, show: bool) -> None:
+        """行内差异选项(四期 T7):转发三栏(DiffTextView.set_inline_options)。"""
+        for v in self.panes:
+            v.set_inline_options(granularity, show)
+
     # ---- 数据 ----
     def set_result(self, result: TripleDiffResult | None) -> None:
         self._nav_pos = -1

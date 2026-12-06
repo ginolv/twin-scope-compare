@@ -210,19 +210,32 @@ def test_filetypes_page_roundtrip(qapp):
 
 
 def test_phase4_new_keys_no_preview_emit(qapp):
-    """零广播不变量(广播面在 T7):四期新键控件变更不触发即时预览。"""
+    """零广播不变量(T7 修订):四期新键中会话快照面六键控件变更不触发即时预览。
+
+    T7 接线后粒度/行内显示开关/Tab 空格三键属即时广播面,移出本面
+    (见 test_phase4_broadcast_keys_emit_preview);其余六键仅影响新建会话。
+    """
     calls = []
     dlg = OptionsDialog(dict(DEFAULTS), on_preview=lambda o: calls.append(o))
     dlg.chk_detect_moves.setChecked(False)
     dlg.chk_similar.setChecked(True)
-    dlg.rb_char.setChecked(True)
-    dlg.chk_show_inline.setChecked(False)
-    dlg.chk_tab_spaces.setChecked(True)
     dlg.chk_subdirs.setChecked(False)
     dlg.chk_codepage.setChecked(True)
     dlg.ed_image_exts.setText("*.x")
     dlg.ed_binary_exts.setText("*.y")
     assert calls == []
+
+
+def test_phase4_broadcast_keys_emit_preview(qapp):
+    """T7 即时广播面:粒度 radio / 行内显示开关 / Tab 空格控件变更即时预览。"""
+    calls = []
+    dlg = OptionsDialog(dict(DEFAULTS), on_preview=lambda o: calls.append(o))
+    dlg.rb_char.setChecked(True)
+    assert calls and calls[-1]["text/inline_granularity"] == "char"
+    dlg.chk_show_inline.setChecked(False)
+    assert calls[-1]["text/show_inline"] is False
+    dlg.chk_tab_spaces.setChecked(True)
+    assert calls[-1]["text/tab_inserts_spaces"] is True
 
 
 def test_phase4_new_keys_persist_and_load_roundtrip(qapp, tmp_path, monkeypatch):
@@ -354,9 +367,9 @@ def test_new_folder_session_uses_option_defaults(qapp, tmp_path, monkeypatch):
     captured = {}
     real_compare = mw.FolderScanner.compare
 
-    def spy(self, lp, rp, opt, rules, token, progress):
+    def spy(self, lp, rp, opt, rules, token, progress, **kw):
         captured["opt"] = opt
-        return real_compare(self, lp, rp, opt, rules, token, progress)
+        return real_compare(self, lp, rp, opt, rules, token, progress, **kw)
 
     monkeypatch.setattr(mw.FolderScanner, "compare", spy)
     lp = tmp_path / "l"
@@ -384,9 +397,9 @@ def test_folder_rescan_keeps_creation_options(qapp, tmp_path, monkeypatch):
     captured = []
     real_compare = mw.FolderScanner.compare
 
-    def spy(self, lp, rp, opt, rules, token, progress):
+    def spy(self, lp, rp, opt, rules, token, progress, **kw):
         captured.append(opt)
-        return real_compare(self, lp, rp, opt, rules, token, progress)
+        return real_compare(self, lp, rp, opt, rules, token, progress, **kw)
 
     monkeypatch.setattr(mw.FolderScanner, "compare", spy)
     lp = tmp_path / "l"

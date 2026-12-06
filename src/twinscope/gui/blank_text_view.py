@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QTimer, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -70,6 +70,12 @@ class TextEditorView(SessionView):
             "left": EditorHighlighter(self.left_edit.document(), None, self._hl_palette, True),
             "right": EditorHighlighter(self.right_edit.document(), None, self._hl_palette, True),
         }
+        # Tab 空格(四期 T7):开启时 Tab 键插 n=tab_width 空格(Shift+Tab 不变);
+        # 事件目标在 QPlainTextEdit(视图为容器),经 eventFilter 统一拦截两侧
+        self._tab_spaces = False
+        self._tab_w = 4  # set_display(Tab 宽度广播)回填;缺省与选项默认一致
+        for edit in (self.left_edit, self.right_edit):
+            edit.installEventFilter(self)
         self.stats_label = QLabel("键入后自动比较")
         # 最近一次 diff 结果(Task 4:copy_to_other_side 按其映射定位插入)
         self._last_result: TextDiffResult | None = None
@@ -318,3 +324,20 @@ class TextEditorView(SessionView):
                                  else QPlainTextEdit.LineWrapMode.NoWrap)
             fm = edit.fontMetrics()
             edit.setTabStopDistance(tab_w * fm.horizontalAdvance(" "))
+        self._tab_w = int(tab_w)  # Tab 空格宽度联动(四期 T7:set_tab_spaces 取此值)
+
+    def set_tab_spaces(self, on: bool) -> None:
+        """Tab 键插入空格开关(四期 T7):宽度取显示控制的 tab_width(_tab_w)。"""
+        self._tab_spaces = bool(on)
+
+    def eventFilter(self, obj, ev) -> bool:
+        """Tab 键拦截(四期 T7):开启且非 Shift+Tab 时插 n=tab_width 空格;其余放行。"""
+        if (self._tab_spaces
+                and obj in (self.left_edit, self.right_edit)
+                and ev.type() == QEvent.Type.KeyPress
+                and ev.key() == Qt.Key.Key_Tab
+                and not (ev.modifiers() & Qt.KeyboardModifier.ShiftModifier)):
+            cur = obj.textCursor()
+            cur.insertText(" " * max(1, self._tab_w))
+            return True
+        return super().eventFilter(obj, ev)

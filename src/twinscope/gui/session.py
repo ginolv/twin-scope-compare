@@ -111,6 +111,8 @@ class FolderSession(SessionView):
     can_filter = True
     can_reload = True
 
+    openImageCompare = Signal(str, str)  # 四期 T7:图片扩展名下钻直建图片会话(主窗接线)
+
     def __init__(self, colors: ViewColors) -> None:
         super().__init__(SessionKind.FOLDER, "文件夹比较")
         self.folder_view = FolderView(self, colors=colors)
@@ -124,6 +126,10 @@ class FolderSession(SessionView):
         # 创建时(首扫)钉住的比较选项(_start_folder_scan 填充);F5 重扫沿用,
         # 不随选项对话框默认值漂移(同 TextCompareSession.opt/TripleSession.opt 语义)
         self.opt: CompareOptions | None = None
+        # 扫描面快照(四期 T7):包含子目录/忽略代码页,首扫与 opt 同处钉住;
+        # F5 重扫沿用,不随选项对话框默认值漂移
+        self.recursive = True
+        self.ignore_codepage = False
         # 拖放重设根目录 → 下次 rerun 前需主窗口确认(Task 9)
         self._confirm_rescan = False
         # 拖放已替换的 (side, 旧根):拒绝确认时回滚用;接受后清除
@@ -131,6 +137,8 @@ class FolderSession(SessionView):
         self._drop_cancelled = False
         self.setAcceptDrops(True)
         self.folder_view.open_text_compare.connect(self.openTextCompare)
+        self.folder_view.open_image_compare.connect(self.openImageCompare)  # 四期 T7
+        self.folder_view.status_hint.connect(self.statusMessage)  # 下钻提示转状态栏
 
     @property
     def filter_state(self) -> tuple[bool, bool, bool, bool]:
@@ -228,6 +236,8 @@ class TextCompareSession(SessionView):
         title: str = "",
         rules=None,
         opt: DiffOptions | None = None,
+        detect_moves: bool = False,
+        similar_lines: bool = False,
     ) -> None:
         super().__init__(kind, title)
         self._colors = colors
@@ -235,6 +245,10 @@ class TextCompareSession(SessionView):
         self.r_src = r_src
         self.opt = opt if opt is not None else DiffOptions()
         self.rules = rules  # 富视图 worker 规则;编辑器路由视图内同规则实时 diff
+        # 比较策略快照(四期 T7,创建时由主窗钉住):worker 重比经 _text_task
+        # 透传 compare(detect_moves=/similar_pairs=);F5 重比沿用,不随默认值漂移
+        self.detect_moves = bool(detect_moves)
+        self.similar_lines = bool(similar_lines)
         self.text_view: TextCompareView | None = None
         self.editor_view: TextEditorView | None = None
         # 语法高亮(Task 2):开关默认开;_hl_lang 为富视图统一语言(取左,见 _apply_languages)
@@ -266,6 +280,9 @@ class TextCompareSession(SessionView):
         self._fold_threshold: int | None = None
         # 显示控制(Task 6):默认全关;主窗创建钩子/选项广播会覆盖并缓存
         self._display_opts = (False, False, 4)
+        # 行内差异选项(四期 T7):粒度/显示开关缓存(路由重建重放);Tab 空格同理
+        self._inline_opts = ("word", True)
+        self._tab_spaces = False
         self.setAcceptDrops(True)
         self._build_view()
 
@@ -317,6 +334,7 @@ class TextCompareSession(SessionView):
         lay.addWidget(self._view)
         self._apply_languages()  # Task 2:按各侧来源设置语法高亮语言(含编辑态重建后的重套)
         self._apply_display()  # Task 6:新建/切换路由的视图按会话缓存值套用显示控制
+        self._apply_inline()  # 四期 T7:行内差异粒度/开关按会话缓存值重放(富视图)
 
     # ---- 编辑模式状态机(Task 3) ----
     @property
@@ -541,6 +559,23 @@ class TextCompareSession(SessionView):
         elif self.editor_view is not None:
             self.editor_view.set_display(sw, wr, tw)
 
+    # ---- 行内差异选项 / Tab 空格(四期 T7):沿 set_display_options 广播面 ----
+    def set_inline_options(self, granularity: str, show: bool) -> None:
+        """行内差异选项广播:缓存并转发富视图(编辑器路由无行内渲染,仅缓存重放)。"""
+        self._inline_opts = (str(granularity), bool(show))
+        self._apply_inline()
+
+    def _apply_inline(self) -> None:
+        g, sh = self._inline_opts
+        if self.text_view is not None:
+            self.text_view.set_inline_options(g, sh)
+
+    def set_tab_spaces(self, on: bool) -> None:
+        """Tab 键插入空格广播:缓存并转发编辑器视图(富视图只读无 Tab 行为,仅缓存)。"""
+        self._tab_spaces = bool(on)
+        if self.editor_view is not None:
+            self.editor_view.set_tab_spaces(self._tab_spaces)
+
     def set_colors(self, colors: ViewColors) -> None:
         """颜色定制广播(四期 T5):缓存(路由重建复用)+ 转发当前路由视图。"""
         self._colors = colors
@@ -759,6 +794,10 @@ class TripleSession(SessionView):
     def set_display_options(self, show_ws: bool, wrap: bool, tab_w: int) -> None:
         """显示控制(Task 6):三栏均为 DiffTextView,继承 set_display。"""
         self.triple_view.set_display(show_ws, wrap, tab_w)
+
+    def set_inline_options(self, granularity: str, show: bool) -> None:
+        """行内差异选项(四期 T7):三栏均为 DiffTextView,继承 set_inline_options。"""
+        self.triple_view.set_inline_options(granularity, show)
 
     def set_colors(self, colors: ViewColors) -> None:
         """颜色定制广播(四期 T5):缓存 + 转发三栏。"""

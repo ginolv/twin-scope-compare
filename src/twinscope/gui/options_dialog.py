@@ -499,8 +499,8 @@ class OptionsDialog(QDialog):
         glay.addWidget(self.chk_detect_moves)
         glay.addWidget(self.chk_similar)
         lay.addWidget(grp)
-        # 编辑器组(四期 Task 3):行内粒度 radio + 显示行内差异 + Tab 空格
-        # 粒度/显示开关按设计属渲染层即时广播面,但广播接线在 T7——本期零广播
+        # 编辑器组(四期 Task 3 键面 + T7 广播接线):行内粒度 radio + 显示行内差异
+        # + Tab 空格 —— 三键即时广播面(T7:set_inline_options / set_tab_spaces)
         grp_ed = QGroupBox("编辑器")
         glay_ed = QVBoxLayout(grp_ed)
         h_gran = QHBoxLayout()
@@ -518,13 +518,13 @@ class OptionsDialog(QDialog):
         self.chk_show_inline.setChecked(bool(self._options["text/show_inline"]))
         self.chk_tab_spaces.setChecked(bool(self._options["text/tab_inserts_spaces"]))
         self.rb_word.toggled.connect(
-            lambda on: on and self._set("text/inline_granularity", "word"))
+            lambda on: on and self._set("text/inline_granularity", "word", preview=True))
         self.rb_char.toggled.connect(
-            lambda on: on and self._set("text/inline_granularity", "char"))
+            lambda on: on and self._set("text/inline_granularity", "char", preview=True))
         self.chk_show_inline.toggled.connect(
-            lambda v: self._set("text/show_inline", bool(v)))
+            lambda v: self._set("text/show_inline", bool(v), preview=True))
         self.chk_tab_spaces.toggled.connect(
-            lambda v: self._set("text/tab_inserts_spaces", bool(v)))
+            lambda v: self._set("text/tab_inserts_spaces", bool(v), preview=True))
         glay_ed.addWidget(self.chk_show_inline)
         glay_ed.addWidget(self.chk_tab_spaces)
         lay.addWidget(grp_ed)

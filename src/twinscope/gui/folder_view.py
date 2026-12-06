@@ -1,6 +1,7 @@
-"""文件夹比较视图:树模型 + 过滤 + 双击下钻(spec §5.2)。"""
+"""文件夹比较视图:树模型 + 过滤 + 双击下钻(spec §5.2;四期 T7 扩展名路由)。"""
 from __future__ import annotations
 
+import fnmatch
 import os
 import time
 from dataclasses import dataclass, field
@@ -209,6 +210,9 @@ class FolderDiffModel(QAbstractItemModel):
 
 class FolderView(QTreeView):
     open_text_compare = Signal(str, str)
+    # 四期 T7 下钻路由:图片扩展名命中 → 直建图片会话;二进制命中 → 提示不建会话
+    open_image_compare = Signal(str, str)
+    status_hint = Signal(str)
 
     def __init__(self, parent=None, colors: ViewColors | None = None) -> None:
         super().__init__(parent)
@@ -302,13 +306,35 @@ class FolderView(QTreeView):
             if idx.isValid():
                 self.expand(idx)
 
+    def _drilldown_globs(self) -> tuple[list[str], list[str]]:
+        """下钻路由扩展名表(四期 T7):沿 load_options 实时读(变更只影响之后的下钻)。
+
+        延迟导入:main_window 反向依赖本模块链(FolderView←session←main_window),
+        模块级导入成环;load_options 仅 QSettings 读取,运行期调用无环。
+        """
+        from .main_window import load_options
+
+        o = load_options()
+        image = [g for g in str(o["filetypes/image_exts"]).split() if g]
+        binary = [g for g in str(o["filetypes/binary_exts"]).split() if g]
+        return image, binary
+
     def _on_double(self, index: QModelIndex) -> None:
         if not index.isValid() or self._model.result is None:
             return
         row: AlignedRow = index.internalPointer().row
         if row.is_dir or row.status is EntryStatus.ERROR:
             return
-        if row.left is not None and row.right is not None:
-            lp = os.path.join(self._model.result.left_root, *row.relpath.split("/"))
-            rp = os.path.join(self._model.result.right_root, *row.relpath.split("/"))
-            self.open_text_compare.emit(lp, rp)
+        if row.left is None or row.right is None:
+            return
+        lp = os.path.join(self._model.result.left_root, *row.relpath.split("/"))
+        rp = os.path.join(self._model.result.right_root, *row.relpath.split("/"))
+        name = row.relpath.rsplit("/", 1)[-1]
+        image_globs, binary_globs = self._drilldown_globs()
+        if any(fnmatch.fnmatch(name, g) for g in image_globs):
+            self.open_image_compare.emit(lp, rp)  # 图片 → IMAGE 会话直建(主窗接线)
+            return
+        if any(fnmatch.fnmatch(name, g) for g in binary_globs):
+            self.status_hint.emit("二进制文件,请用十六进制比较")  # 不建会话
+            return
+        self.open_text_compare.emit(lp, rp)  # 其余:文本下钻(现状)

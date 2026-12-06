@@ -16,7 +16,8 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter
 from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QHBoxLayout, QWidget
 
 from ..core.diff.inline import InlineSpanCache, strip_eol
-from ..core.types import RowMapping, TextDiffResult
+from ..core.diff.postprocess import move_pairs
+from ..core.types import Granularity, RowMapping, TextDiffResult
 from .folding import FoldSeg, fold_bar_label
 from .gutter import CenterGutter
 from .highlight_palette import highlight_palette
@@ -129,6 +130,12 @@ class DiffTextView(QAbstractScrollArea):
         self._hl_colors: dict[str, str] | None = None
         # 显示控制(Task 6):默认全关 = 旧行为;布局缓存按需懒建
         self._display = DisplayOptions()
+        # 行内差异选项(四期 T7):粒度(InlineSpanCache 构造参数)+ 显示开关
+        self._show_inline = True
+        # 移动块/相似配对渲染标记(四期 T7;set_result 单点预计算,渲染零重复计算):
+        # _moved_rows 为本侧屏行集;_pair_counterpart 为本侧原文行号 → 对侧原文行号
+        self._moved_rows: set[int] = set()
+        self._pair_counterpart: dict[int, int] = {}
         self._lay_cache: dict[int, tuple[str, list[int] | None, list[int]]] = {}
         # 可见项像素前缀和(wrap 域;终审 I2 增量懒建):_px_prefix[i] = 前 i 项总高,
         # 仅折算到需要处为止,_px_n = 已折算项数 —— 20k 行文档首屏/resize 不再整篇折行
@@ -151,6 +158,7 @@ class DiffTextView(QAbstractScrollArea):
         self._hl_cache.clear()  # 行内容已换,旧结果的高亮 span 全部失效
         self._sel = None
         self._hunk_rows = []
+        self._compute_render_marks()  # 四期 T7:moved 屏行集 + 相似配对行号映射
         self._invalidate_layout()  # 行文本已换 → 布局缓存与像素前缀全部失效
         if result is not None:
             for i in range(len(result.hunks)):
@@ -211,12 +219,60 @@ class DiffTextView(QAbstractScrollArea):
         self._relayout_scroll()
         self.viewport().update()
 
+    # ---- 渲染标记(四期 T7):移动块屏行 + 相似配对行号(引擎后处理消费面) ----
+    def _compute_render_marks(self) -> None:
+        """按侧预计算 moved 屏行集与相似配对行号映射(set_result 单点)。
+
+        约束①:result.moved 仅左域行号,右侧若按其染会与右侧行号数值碰撞 ——
+        右侧必须经 move_pairs(mapping, get_line) 取双侧段对后用右段行号。
+        约束②:引擎 pairs 按原始行(非归一行)评估;本映射只存行号,渲染取行
+        同源用 left_lines/right_lines 原文,评估口径一致。
+        """
+        self._moved_rows = set()
+        self._pair_counterpart = {}
+        r = self._result
+        if r is None:
+            return
+        if self._side == "left":
+            if r.moved:
+                self._moved_rows = {
+                    i for i, m in enumerate(r.mapping)
+                    if m.left is not None and m.left in r.moved
+                }
+            self._pair_counterpart = dict(r.pairs)
+            return
+        if r.moved:
+            right_moved: set[int] = set()
+
+            def get_line(is_left: bool, i: int) -> str:
+                return (r.left_lines if is_left else r.right_lines)[i]
+
+            for _d, s in move_pairs(r.mapping, get_line):  # 约束①:双侧段对取右段
+                right_moved.update(s)
+            self._moved_rows = {
+                i for i, m in enumerate(r.mapping)
+                if m.right is not None and m.right in right_moved
+            }
+        self._pair_counterpart = {v: k for k, v in r.pairs.items()}  # 右侧逆向:右→左
+
     # ---- 显示控制(Task 6):空白符号 / 自动换行 / Tab 宽度 ----
     def set_display(self, show_ws: bool, wrap: bool, tab_w: int) -> None:
         """套用显示选项;布局缓存失效并重排滚动(wrap 开 → 水平条禁用)。"""
         self._display = DisplayOptions(bool(show_ws), bool(wrap), int(tab_w))
         self._invalidate_layout()
         self._relayout_scroll()
+        self.viewport().update()
+
+    def set_inline_options(self, granularity: str, show: bool) -> None:
+        """行内差异选项(四期 T7):换粒度重建 span 缓存并重绘;show=False 不画行内背景。
+
+        换粒度必须整缓存重建(旧粒度的 span 与新粒度逐 span 不对应,复用会错位),
+        故替换 InlineSpanCache 实例而非 clear()。
+        """
+        g = Granularity.CHAR if str(granularity) == "char" else Granularity.WORD
+        if g is not self._inline._g:
+            self._inline = InlineSpanCache(g)
+        self._show_inline = bool(show)
         self.viewport().update()
 
     def _invalidate_layout(self) -> None:
@@ -659,6 +715,8 @@ class DiffTextView(QAbstractScrollArea):
             row_bg: QColor | None = None
             if sel is not None and sel[0] <= vi <= sel[1]:
                 row_bg = QColor(c.sel)
+            elif row in self._moved_rows:  # 四期 T7:移动块行 BC 蓝(优先于 hunk 色)
+                row_bg = QColor(c.moved)
             elif m.hunk >= 0:
                 kind = self._hunk_kind(m)
                 row_bg = QColor(c.hunk_both if kind == "both"
@@ -713,6 +771,8 @@ class DiffTextView(QAbstractScrollArea):
                 row_bg: QColor | None = None
                 if sel is not None and sel[0] <= vi <= sel[1]:
                     row_bg = QColor(c.sel)
+                elif row in self._moved_rows:  # 四期 T7:移动块行 BC 蓝(优先于 hunk 色)
+                    row_bg = QColor(c.moved)
                 elif m.hunk >= 0:
                     kind = self._hunk_kind(m)
                     row_bg = QColor(c.hunk_both if kind == "both"
@@ -732,6 +792,23 @@ class DiffTextView(QAbstractScrollArea):
             vi += 1
             y += h
 
+    def _inline_pair_lines(self, r: TextDiffResult, m: RowMapping) -> tuple[str, str, int | None]:
+        """行内 span 的两侧取行(四期 T7):相似配对行按 pairs 对侧行号,否则位置对齐行。
+
+        返回 (ml, mr, 配对行号);配对行号非 None 即「有 pair 的替换行」,行内
+        染色路径据此强制开启(即使 hunk 级 kind 判定不为 both)。
+        """
+        ml = r.left_lines[m.left] if m.left is not None else ""
+        mr = r.right_lines[m.right] if m.right is not None else ""
+        ln = m.left if self._side == "left" else m.right
+        other = self._pair_counterpart.get(ln) if ln is not None else None
+        if other is not None:
+            if self._side == "left":
+                mr = r.right_lines[other]
+            else:
+                ml = r.left_lines[other]
+        return ml, mr, other
+
     def _draw_row_text(self, p, r, row, m, ln: int, y: int, lh: int, x: float) -> int:
         """画一行文本 + 行内 diff 背景 + 语法高亮前景;x = 文本起点,返回文本右缘。
 
@@ -743,12 +820,11 @@ class DiffTextView(QAbstractScrollArea):
         source = r.left_lines if self._side == "left" else r.right_lines
         text = strip_eol(source[ln])
         if not self._display.wrap and not self._display.show_ws:
-            if m.hunk >= 0:
-                ml = r.left_lines[m.left] if m.left is not None else ""
-                mr = r.right_lines[m.right] if m.right is not None else ""
+            if m.hunk >= 0 and self._show_inline:
+                ml, mr, other = self._inline_pair_lines(r, m)
                 spans = self._inline.spans_for(row, ml, mr)
                 side_spans = spans[0] if self._side == "left" else spans[1]
-                if side_spans and self._hunk_kind(m) == "both":
+                if side_spans and (other is not None or self._hunk_kind(m) == "both"):
                     inline_c = QColor(c.inline_left if self._side == "left" else c.inline_right)
                     for s in side_spans:
                         sx = int(x + fm.horizontalAdvance(text[:s.start]))
@@ -779,12 +855,11 @@ class DiffTextView(QAbstractScrollArea):
         c = self._colors
         fm = self._metrics
         segs = [(breaks[k], breaks[k + 1]) for k in range(len(breaks) - 1)]
-        if m.hunk >= 0:
-            ml = r.left_lines[m.left] if m.left is not None else ""
-            mr = r.right_lines[m.right] if m.right is not None else ""
+        if m.hunk >= 0 and self._show_inline:
+            ml, mr, other = self._inline_pair_lines(r, m)
             spans = self._inline.spans_for(row, ml, mr)
             side_spans = spans[0] if self._side == "left" else spans[1]
-            if side_spans and self._hunk_kind(m) == "both":
+            if side_spans and (other is not None or self._hunk_kind(m) == "both"):
                 inline_c = QColor(c.inline_left if self._side == "left" else c.inline_right)
                 for s in side_spans:
                     es0, es1 = self._to_expanded(starts, s.start, s.end, tlen)
@@ -900,6 +975,11 @@ class TextCompareView(QWidget):
         """显示控制(Task 6):转发左右两栏(各栏独立变高换行,同行错位已接受)。"""
         self.left.set_display(show_ws, wrap, tab_w)
         self.right.set_display(show_ws, wrap, tab_w)
+
+    def set_inline_options(self, granularity: str, show: bool) -> None:
+        """行内差异选项(四期 T7):转发左右两栏(各自重建 span 缓存并重绘)。"""
+        self.left.set_inline_options(granularity, show)
+        self.right.set_inline_options(granularity, show)
 
     # ---- 折叠(Task 5):会话注入控制器,两栏可见项投影统一来自它 ----
     def attach_fold(self, controller) -> None:
