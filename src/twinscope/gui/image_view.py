@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 
 from ..core.image import ImageDiffResult, diff_images
 from .session import SessionKind, SessionView
-from .theme import ViewColors
+from .theme import ViewColors, view_colors
 
 
 def array_to_qimage(arr: np.ndarray) -> QImage:
@@ -24,9 +24,17 @@ def array_to_qimage(arr: np.ndarray) -> QImage:
     return img.copy()  # 脱离 numpy 缓冲区生命周期
 
 
-def render_diff_overlay(base_rgba: np.ndarray, mask: np.ndarray) -> np.ndarray:
+def diff_box_rgba(colors: ViewColors) -> tuple[int, int, int, int]:
+    """image_diff_box 角色 → RGBA 四元组(numpy 布尔掩码叠色用;四期 T4 角色化,
+    旧硬编码 (255,0,0,255)=默认值)。"""
+    r, g, b, a = QColor(colors.image_diff_box).getRgb()
+    return (r, g, b, a)
+
+
+def render_diff_overlay(base_rgba: np.ndarray, mask: np.ndarray,
+                        colors: ViewColors | None = None) -> np.ndarray:
     out = base_rgba.copy()
-    out[mask] = (255, 0, 0, 255)
+    out[mask] = diff_box_rgba(colors if colors is not None else view_colors("light"))
     return out
 
 
@@ -120,14 +128,14 @@ class ImageSessionView(SessionView):
         r = self._result
         if self.mode == "side":
             canvas = self._left.copy()
-            canvas[r.mask] = (255, 0, 0, 255)
+            canvas[r.mask] = diff_box_rgba(self._colors)
             img = array_to_qimage(canvas)
         else:
             blended = self._left.copy()
             blended[~r.mask] = (
                 (self._left[~r.mask].astype(np.int16) * 3 + self._right[~r.mask].astype(np.int16)) // 4
             ).astype(np.uint8)
-            blended[r.mask] = (255, 0, 0, 255)
+            blended[r.mask] = diff_box_rgba(self._colors)
             img = array_to_qimage(blended)
         # PySide6 6.12 的 QLabel.setPixmap 声明接受 QImage,运行时仍拒绝 → 经 QPixmap.fromImage 转换
         self.canvas.setPixmap(QPixmap.fromImage(img.scaled(

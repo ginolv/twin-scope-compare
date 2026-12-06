@@ -16,6 +16,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QTreeView
 
 from ..core.types import AlignedRow, EntryStatus, FolderDiffResult
+from .theme import ViewColors, view_colors
 
 COLUMNS = ("名称", "左侧", "右侧", "结果", "大小", "修改时间")
 
@@ -26,13 +27,20 @@ STATUS_TEXT = {
     EntryStatus.RIGHT_ONLY: "仅右侧",
     EntryStatus.ERROR: "错误",
 }
-STATUS_COLOR = {
-    EntryStatus.DIFFERENT: "#c62828",
-    EntryStatus.LEFT_ONLY: "#1565c0",
-    EntryStatus.RIGHT_ONLY: "#6a1b9a",
-    EntryStatus.ERROR: "#ef6c00",
-}
-DIFF_BELOW_COLOR = "#b8860b"
+
+
+def status_color(colors: ViewColors, status: EntryStatus) -> str | None:
+    """EntryStatus → folder_status_* 角色色(四期 T4;SAME 无色返回 None)。
+
+    旧硬编码 STATUS_COLOR 字典迁入 ViewColors:值来源改角色,取色逻辑不变。
+    """
+    m = {
+        EntryStatus.DIFFERENT: colors.folder_status_different,
+        EntryStatus.LEFT_ONLY: colors.folder_status_left_only,
+        EntryStatus.RIGHT_ONLY: colors.folder_status_right_only,
+        EntryStatus.ERROR: colors.folder_status_error,
+    }
+    return m.get(status)
 
 
 def format_size(n: int) -> str:
@@ -66,8 +74,9 @@ class _Node:
 
 
 class FolderDiffModel(QAbstractItemModel):
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, colors: ViewColors | None = None) -> None:
         super().__init__(parent)
+        self._colors = colors if colors is not None else view_colors("light")
         self._root = _Node(None, None)
         self._result: FolderDiffResult | None = None
         self.nodes: dict[str, _Node] = {}
@@ -108,6 +117,12 @@ class FolderDiffModel(QAbstractItemModel):
         }
         self.beginResetModel()
         self._apply_filter()
+        self.endResetModel()
+
+    def set_colors(self, colors: ViewColors) -> None:
+        """新配色套用已有结果(重置刷新;展开态由 FolderView.set_colors 负责恢复)。"""
+        self._colors = colors
+        self.beginResetModel()
         self.endResetModel()
 
     def _apply_filter(self) -> None:
@@ -172,8 +187,8 @@ class FolderDiffModel(QAbstractItemModel):
                 return ""
         if role == Qt.ItemDataRole.ForegroundRole:
             if row.is_dir and row.has_diff_below:
-                return QColor(DIFF_BELOW_COLOR)
-            c = STATUS_COLOR.get(row.status)
+                return QColor(self._colors.folder_aggregate)
+            c = status_color(self._colors, row.status)
             return QColor(c) if c else None
         return None
 
@@ -195,9 +210,9 @@ class FolderDiffModel(QAbstractItemModel):
 class FolderView(QTreeView):
     open_text_compare = Signal(str, str)
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, colors: ViewColors | None = None) -> None:
         super().__init__(parent)
-        self._model = FolderDiffModel(self)
+        self._model = FolderDiffModel(self, colors=colors)
         self.setModel(self._model)
         self.setExpandsOnDoubleClick(False)
         self.setRootIsDecorated(True)
@@ -272,6 +287,20 @@ class FolderView(QTreeView):
     def set_filter(self, same: bool, different: bool, left_only: bool, right_only: bool) -> None:
         self._model.set_filter(same, different, left_only, right_only)
         self.expandAll()
+
+    def set_colors(self, colors: ViewColors) -> None:
+        """新配色套用已有结果(模型重置刷新;重置会折叠全部 → 展开态先捕获后恢复)。"""
+        expanded = [
+            rel for rel, node in self._model.nodes.items()
+            if node.row is not None and node.row.is_dir
+            and (idx := self._model.index_of_relpath(rel)).isValid()
+            and self.isExpanded(idx)
+        ]
+        self._model.set_colors(colors)
+        for rel in expanded:
+            idx = self._model.index_of_relpath(rel)
+            if idx.isValid():
+                self.expand(idx)
 
     def _on_double(self, index: QModelIndex) -> None:
         if not index.isValid() or self._model.result is None:

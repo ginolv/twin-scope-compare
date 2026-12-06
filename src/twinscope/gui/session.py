@@ -113,7 +113,7 @@ class FolderSession(SessionView):
 
     def __init__(self, colors: ViewColors) -> None:
         super().__init__(SessionKind.FOLDER, "文件夹比较")
-        self.folder_view = FolderView(self)
+        self.folder_view = FolderView(self, colors=colors)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.folder_view)

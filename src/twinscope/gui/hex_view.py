@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.hexdiff import ROW_BYTES, format_c_array, group_spans
-from .theme import ViewColors, theme_name_of
+from .theme import ViewColors
 
 _GROUPS = (1, 2, 4, 8)
 _OFFSET_CHARS = 8  # 偏移列 8 位 hex
@@ -49,9 +49,6 @@ _GAP_OFF = 2  # 偏移列与 hex 列间距(字符)
 _GAP_ASC = 3  # hex 列与 ASCII 边栏间距(字符)
 _ASCII_CHARS = ROW_BYTES  # ASCII 边栏 16 字符
 _HEXDIGITS = "0123456789abcdefABCDEF"
-# 差异字节前景强调色:ViewColors 的 inline_* 为背景色调,直接当前景对比度不足
-# (申报点:按主题取两枚固定强对比色,非 ViewColors 字段)。
-_DIFF_FG = {"light": "#b3261e", "dark": "#f28b82"}
 
 
 def _check_group(group: int) -> None:
@@ -129,11 +126,6 @@ def normalize_query(query: str, is_hex: bool) -> bytes | None:
     return query.encode("utf-8") if query else None
 
 
-def diff_fg_color(theme: str) -> str:
-    """差异字节强调前景色(按主题;申报点见 _DIFF_FG 注)。"""
-    return _DIFF_FG.get(theme, _DIFF_FG["light"])
-
-
 class HexGridView(QAbstractScrollArea):
     """自绘三段网格:滚动条 = 行域(0..total_rows-1);只画视口可见行。"""
 
@@ -193,7 +185,9 @@ class HexGridView(QAbstractScrollArea):
 
     @property
     def diff_fg(self) -> str:
-        return diff_fg_color(theme_name_of(self._colors))
+        # 差异字节强调前景:四期 T4 起为 ViewColors.hex_diff_fg 角色(明暗默认值
+        # = 原 _DIFF_FG 硬编码;覆盖经 view_colors 的 replace 实例自然生效)
+        return self._colors.hex_diff_fg
 
     @property
     def _off_bg_w(self) -> int:
