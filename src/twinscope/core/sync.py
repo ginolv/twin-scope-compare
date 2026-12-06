@@ -2,6 +2,8 @@
 
 安全语义(硬约束):
 - plan_sync 纯读零副作用;预演清单全量显式列出复制与删除项(AC-10-01);
+- plan_sync 出口对全部 op 路径根遏制(src ∈ 左/右根、dst ∈ 目标根,越界抛 ValueError,
+  遏制畸形 relpath 的 ../ 逃逸);
 - apply_sync 逐 op 顺序执行,失败收集不中断,token 取消即中止(AC-10-02);
 - backup 策略在 plan 阶段展开为前置 backup op(目标 → 目标+".bak"),预演可见;
 - 删除只产文件级 delete op,apply 删除后向上清理空父目录(至会话根为止,
@@ -11,7 +13,7 @@ from __future__ import annotations
 
 import os
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .types import AlignedRow, CancellationToken, EntryStatus, VfsEntry
 
@@ -59,11 +61,14 @@ class SyncOp:
 @dataclass
 class SyncPlan:
     """预演计划:ops 全量显式(含 mirror 删除项与 backup 前置项,AC-10-01);
-    counts 按「op kind:动作 mode」汇总;dst_root 供 apply 清理空目录时止于会话根。"""
+    counts 按「op kind:动作 mode」汇总;dst_root 供 apply 清理空目录时止于会话根;
+    errors 收集 plan 阶段的非致命读取错误(如目录展开 walk 不可读路径,I3)——
+    非空即预演清单不完整,GUI 层应提示。"""
 
     ops: list[SyncOp]
     counts: dict[str, int]
     dst_root: str = ""
+    errors: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -78,11 +83,25 @@ def _to_os_path(root: str, relpath: str) -> str:
     return os.path.join(root, *relpath.split("/"))
 
 
-def _expand_dir(root: str, rel: str) -> list[str]:
-    """目录整树展开为文件 relpath 列表(纯读;不依赖 rows 是否含子孙行)。"""
+def _within(path: str, root: str) -> bool:
+    """路径归属判定:abs(path) 须位于 abs(root) 之内(含等于;commonpath 词法比较)。"""
+    ap, ar = os.path.abspath(path), os.path.abspath(root)
+    try:
+        return os.path.commonpath([ap, ar]) == ar
+    except ValueError:  # 不同盘符等无法比较 → 视为越界
+        return False
+
+
+def _expand_dir(root: str, rel: str, errors: list[str]) -> list[str]:
+    """目录整树展开为文件 relpath 列表(纯读;不依赖 rows 是否含子孙行)。
+    walk 不可读路径经 onerror 记入 errors(I3:静默忽略会致预演清单缺项)。"""
     out: list[str] = []
     base = _to_os_path(root, rel)
-    for dirpath, _dirnames, filenames in os.walk(base):
+
+    def onerror(e: OSError) -> None:
+        errors.append(getattr(e, "filename", None) or str(e))
+
+    for dirpath, _dirnames, filenames in os.walk(base, onerror=onerror):
         for fn in filenames:
             out.append(os.path.relpath(os.path.join(dirpath, fn), root).replace(os.sep, "/"))
     return sorted(out)
@@ -183,19 +202,20 @@ def plan_sync(
     copies: list[tuple[str, list[SyncOp]]] = []  # (排序键=目标相对路径, op 组)
     deletes: list[tuple[str, SyncOp]] = []
     covered: set[str] = set()
+    walk_errors: list[str] = []  # 目录展开不可读路径(I3)
 
     # 第一遍:仅单侧的目录 → 整树递归展开(不依赖 rows 是否含子孙行;
     # covered 去重嵌套单侧目录的重复展开,如 od 与 od/nested 均为单侧)
     for row in sorted((r for r in rows if r.is_dir), key=lambda r: r.relpath):
         if row.status is src_only and do_copy:
-            for rel in _expand_dir(src_root, row.relpath):
+            for rel in _expand_dir(src_root, row.relpath, walk_errors):
                 if rel in covered:
                     continue
                 covered.add(rel)
                 copies.append((rel, [SyncOp("copy", _to_os_path(src_root, rel),
                                             _to_os_path(dst_root, rel), ONLY_IN_SOURCE)]))
         elif row.status is dst_only and do_delete:
-            for rel in _expand_dir(dst_root, row.relpath):
+            for rel in _expand_dir(dst_root, row.relpath, walk_errors):
                 if rel in covered:
                     continue
                 covered.add(rel)
@@ -228,11 +248,19 @@ def plan_sync(
 
     ops = [op for _, group in sorted(copies, key=lambda item: item[0]) for op in group]
     ops += [op for _, op in sorted(deletes, key=lambda item: item[0])]
+    # 根遏制(I1):relpath 原样 join 可产 ../ 逃逸 op(根外真删/真拷)——出口全量断言,
+    # 任一 op 路径越出会话根即整体拒绝(plan 纯读,拒绝即零副作用)。
+    # backup 前置 op 的 src 是目标侧原文件,故 src 对左右两根的并集判定。
+    for op in ops:
+        if op.src is not None and not (_within(op.src, left_root) or _within(op.src, right_root)):
+            raise ValueError(f"源路径越出会话根,已拒绝: {op.src}")
+        if not _within(op.dst, dst_root):
+            raise ValueError(f"目标路径越出会话根,已拒绝: {op.dst}")
     counts: dict[str, int] = {}
     for op in ops:
         key = f"{op.kind}:{action.mode}"
         counts[key] = counts.get(key, 0) + 1
-    return SyncPlan(ops=ops, counts=counts, dst_root=dst_root)
+    return SyncPlan(ops=ops, counts=counts, dst_root=dst_root, errors=walk_errors)
 
 
 def _cleanup_empty_dirs(dst: str, root: str) -> None:
@@ -263,6 +291,9 @@ def _exec_op(op: SyncOp, dst_root: str) -> str | None:
     """执行单个 op;成功返回 None,失败返回错误消息(不抛出)。"""
     try:
         if op.kind == "copy":
+            if os.path.isdir(op.dst):
+                # I2:copy2 对已存在目录会静默拷入(dst/basename 错拷)——拒绝并记 failed
+                return f"目标已是目录,拒绝复制: {op.dst}"
             parent = os.path.dirname(op.dst)
             if parent:
                 os.makedirs(parent, exist_ok=True)
@@ -272,7 +303,7 @@ def _exec_op(op: SyncOp, dst_root: str) -> str | None:
             _cleanup_empty_dirs(op.dst, dst_root)
         else:
             return f"未知操作类型: {op.kind}"
-    except OSError as e:
+    except Exception as e:  # noqa: BLE001 —— 畸形 plan 任何异常都按失败收集,不外溢(scanner 先例)
         return str(e) or type(e).__name__
     return None
 
@@ -290,12 +321,12 @@ def apply_sync(
     total = len(plan.ops)
     done: list[SyncOp] = []
     failed: list[tuple[SyncOp, str]] = []
-    armed_backup_src: str | None = None  # 前置 backup 失败的原目标路径
+    armed_backup_src: str | None = None  # 失败 backup op 的 src(=覆盖 op 的 dst,原目标路径)
     for op in plan.ops:
         if token is not None:
             token.check()
         if (armed_backup_src is not None and op.kind == "copy" and op.reason != BACKUP
-                and op.src == armed_backup_src):
+                and op.dst == armed_backup_src):
             failed.append((op, "前置 backup 失败,已跳过覆盖以防无备份丢失"))
             armed_backup_src = None
         else:

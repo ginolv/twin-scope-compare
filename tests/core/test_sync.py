@@ -1,15 +1,17 @@
 """core/sync 同步引擎测试(TDD 先红):plan 四动作×方向×四策略矩阵、
 plan 零副作用、apply 复制/删除/备份/失败收集/取消/进度(spec §2,AC-10-01/02)。"""
 import os
+import shutil
 import stat
 import time
 
 import pytest
 
+from twinscope.core import sync as sync_mod
 from twinscope.core import types as T
 from twinscope.core.rules.ruleset import BUILT_IN
 from twinscope.core.scan.scanner import FolderScanner
-from twinscope.core.sync import SyncAction, apply_sync, plan_sync
+from twinscope.core.sync import SyncAction, SyncOp, SyncPlan, apply_sync, plan_sync
 
 TO_RIGHT = "to_right"
 TO_LEFT = "to_left"
@@ -146,6 +148,33 @@ class TestPlanMatrix:
         assert res.failed == []
         assert sorted(os.listdir(rroot)) == ["keep.txt"]
         assert not os.path.exists(os.path.join(rroot, "od"))
+
+    def test_to_left_dir_tree_expansion_and_mirror_deletes(self, tmp_path):
+        # M3 补钉:to_left 方向整树覆盖(探针 E 已证行为正确,此处固化防回归)——
+        # 右单侧目录整树展开为复制项;左单侧目录(mirror)整树删除并向上清理空目录
+        lroot, rroot = _mkpair(
+            tmp_path,
+            {"k.txt": "K", "od/o1.txt": "1", "od/nested/o2.txt": "2"},
+            {"k.txt": "K", "n.txt": "N", "nd/deep/n2.txt": "N2"})
+        rows = _rows(lroot, rroot)
+        p = plan_sync(lroot, rroot, rows, SyncAction(TO_LEFT, "copy"), "overwrite")
+        assert _sig(p, lroot, rroot) == [
+            ("copy", "R:n.txt", "L:n.txt", "only_in_source"),
+            ("copy", "R:nd/deep/n2.txt", "L:nd/deep/n2.txt", "only_in_source"),
+        ]
+        p = plan_sync(lroot, rroot, rows, SyncAction(TO_LEFT, "mirror"), "overwrite")
+        assert _sig(p, lroot, rroot) == [
+            ("copy", "R:n.txt", "L:n.txt", "only_in_source"),
+            ("copy", "R:nd/deep/n2.txt", "L:nd/deep/n2.txt", "only_in_source"),
+            ("delete", None, "L:od/nested/o2.txt", "mirror_delete"),
+            ("delete", None, "L:od/o1.txt", "mirror_delete"),
+        ]
+        res = apply_sync(p)
+        assert res.failed == []
+        assert sorted(os.listdir(lroot)) == ["k.txt", "n.txt", "nd"]
+        assert not os.path.exists(os.path.join(lroot, "od"))  # 空目录一路清理
+        with open(os.path.join(lroot, "nd", "deep", "n2.txt"), encoding="utf-8") as f:
+            assert f.read() == "N2"
 
     def test_mirror_deletes_walk_dir_even_without_child_rows(self, tmp_path):
         # 行清单只含目录行(非递归扫描):plan 仍须整树走列全删除项(AC-10-01)
@@ -332,6 +361,84 @@ class TestPlanPurity:
         assert _snapshot(rroot) == before_r
 
 
+class TestPlanRootContainment:
+    """I1:relpath 原样 join 可产 ../ 逃逸 op(根外真删/真拷)——plan 出口必须根遏制。"""
+
+    @staticmethod
+    def _escape_row(status, mtime_ns=0):
+        ve = T.VfsEntry("../victim.txt", "victim.txt", False, mtime_ns)
+        return T.AlignedRow("../victim.txt", "victim.txt", False, status, ve, ve)
+
+    def test_copy_escape_rejected(self, tmp_path):
+        victim = tmp_path / "victim.txt"
+        victim.write_text("V", encoding="utf-8")
+        lroot, rroot = _mkpair(tmp_path / "esc_copy", {"a.txt": "A"}, {})
+        before = _snapshot(str(tmp_path))
+        with pytest.raises(ValueError):
+            plan_sync(lroot, rroot, [self._escape_row(T.EntryStatus.LEFT_ONLY)],
+                      SyncAction(TO_RIGHT, "copy"), "overwrite")
+        assert _snapshot(str(tmp_path)) == before  # 拒绝不产任何文件改动
+
+    def test_delete_escape_rejected(self, tmp_path):
+        victim = tmp_path / "victim.txt"
+        victim.write_text("V", encoding="utf-8")
+        lroot, rroot = _mkpair(tmp_path / "esc_del", {}, {"a.txt": "A"})
+        before = _snapshot(str(tmp_path))
+        with pytest.raises(ValueError):
+            plan_sync(lroot, rroot, [self._escape_row(T.EntryStatus.RIGHT_ONLY)],
+                      SyncAction(TO_RIGHT, "delete_orphans"), "overwrite")
+        assert _snapshot(str(tmp_path)) == before  # 根外文件不被真删
+
+    def test_different_and_backup_escape_rejected(self, tmp_path):
+        # DIFFERENT 行 dst 越根即拒;backup 组的前置 op(dst+.bak)与覆盖 op 同根外,一并拒绝
+        victim = tmp_path / "victim.txt"
+        victim.write_text("V", encoding="utf-8")
+        lroot, rroot = _mkpair(tmp_path / "esc_diff", {"a.txt": "A"}, {"a.txt": "old"})
+        row = self._escape_row(T.EntryStatus.DIFFERENT, mtime_ns=1)
+        for strategy in ("overwrite", "backup"):
+            with pytest.raises(ValueError):
+                plan_sync(lroot, rroot, [row], SyncAction(TO_RIGHT, "copy"), strategy)
+        assert victim.read_text(encoding="utf-8") == "V"  # 根外文件未被覆盖
+
+    def test_to_left_escape_rejected(self, tmp_path):
+        victim = tmp_path / "victim.txt"
+        victim.write_text("V", encoding="utf-8")
+        lroot, rroot = _mkpair(tmp_path / "esc_left", {}, {"a.txt": "A"})
+        with pytest.raises(ValueError):
+            plan_sync(lroot, rroot, [self._escape_row(T.EntryStatus.RIGHT_ONLY)],
+                      SyncAction(TO_LEFT, "copy"), "overwrite")
+        assert victim.read_text(encoding="utf-8") == "V"
+
+
+class TestPlanWalkErrors:
+    """I3:目录整树展开遇不可读路径此前静默漏项——须浮出至 SyncPlan.errors。"""
+
+    def test_walk_error_surfaced_in_plan_errors(self, tmp_path, monkeypatch):
+        lroot, rroot = _mkpair(tmp_path, {"sub/x.txt": "X"}, {})
+        rows = [T.AlignedRow("sub", "sub", True, T.EntryStatus.LEFT_ONLY,
+                             T.VfsEntry("sub", "sub", True), None)]
+
+        def broken_walk(top, onerror=None, **_kw):
+            err = OSError(13, "Permission denied")
+            err.filename = str(top)
+            if onerror is not None:
+                onerror(err)
+            return iter([])
+
+        monkeypatch.setattr(sync_mod.os, "walk", broken_walk)
+        p = plan_sync(lroot, rroot, rows, SyncAction(TO_RIGHT, "copy"), "overwrite")
+        assert p.errors == [os.path.join(str(lroot), "sub")]  # 不可读路径记入 plan.errors
+        assert p.ops == []  # 展开失败不产 op(不误删/误拷)
+
+    def test_plan_errors_default_empty(self, tmp_path):
+        # 常规 plan 无错误:errors 默认空(不干扰既有消费方)
+        lroot, rroot = _mkpair(tmp_path, {"sub/x.txt": "X"}, {})
+        rows = [T.AlignedRow("sub", "sub", True, T.EntryStatus.LEFT_ONLY,
+                             T.VfsEntry("sub", "sub", True), None)]
+        p = plan_sync(lroot, rroot, rows, SyncAction(TO_RIGHT, "copy"), "overwrite")
+        assert p.errors == []
+
+
 class TestApply:
     def test_apply_copy_content_mtime_and_makedirs(self, tmp_path):
         lroot, rroot = _mkpair(tmp_path, {"a.txt": "hello", "d1/d2/n.txt": "N"}, {})
@@ -388,6 +495,63 @@ class TestApply:
             assert f.read() == "v2"  # 已存在的 .bak 被覆盖
         with open(os.path.join(rroot, "a.txt"), encoding="utf-8") as f:
             assert f.read() == "v3"
+
+    def test_apply_backup_failure_blocks_following_overwrite(self, tmp_path, monkeypatch):
+        # C1 回归:backup op 失败 → 紧随其后对同一目标的覆盖复制必须跳过(记 failed),
+        # 目标原文件内容保持不变(否则无备份覆盖丢数据)。
+        base = tmp_path / "bakfail"
+        lroot, rroot = _mkpair(base, {"a.txt": "new"}, {"a.txt": "old"})
+        rows = _rows(lroot, rroot)
+        p = plan_sync(lroot, rroot, rows, SyncAction(TO_RIGHT, "copy"), "backup")
+        real_copy2 = shutil.copy2
+        calls = {"n": 0}
+
+        def flaky_copy2(src, dst, **kw):
+            calls["n"] += 1
+            if calls["n"] == 1:  # 第一次调用 = backup op(写 .bak 失败)
+                raise OSError("disk full")
+            return real_copy2(src, dst, **kw)
+
+        monkeypatch.setattr(sync_mod.shutil, "copy2", flaky_copy2)
+        res = apply_sync(p)
+        assert len(res.failed) == 2
+        assert res.failed[0][0].reason == "backup"  # backup op 本身失败
+        assert res.failed[1][1] == "前置 backup 失败,已跳过覆盖以防无备份丢失"  # 覆盖被拦截
+        assert res.done == []
+        assert not os.path.exists(os.path.join(rroot, "a.txt.bak"))
+        with open(os.path.join(rroot, "a.txt"), encoding="utf-8") as f:
+            assert f.read() == "old"  # 目标原文件内容不变
+
+    def test_apply_copy_dst_is_dir_fails_without_touching(self, tmp_path):
+        # I2:dst 为已存在目录时 shutil.copy2 会静默拷入(dst/basename)——
+        # 必须记 failed(collect 不抛)且目录内容原样。
+        lroot, rroot = _mkpair(tmp_path, {"a.txt": "A"}, {})
+        os.makedirs(os.path.join(rroot, "a.txt"))
+        with open(os.path.join(rroot, "a.txt", "inner.txt"), "w", encoding="utf-8") as f:
+            f.write("I")
+        op = SyncOp("copy", os.path.join(lroot, "a.txt"),
+                    os.path.join(rroot, "a.txt"), "overwrite")
+        res = apply_sync(SyncPlan(ops=[op], counts={}, dst_root=rroot))
+        assert len(res.failed) == 1 and res.failed[0][0] is op
+        assert isinstance(res.failed[0][1], str) and res.failed[0][1]
+        assert res.done == []
+        assert sorted(os.listdir(os.path.join(rroot, "a.txt"))) == ["inner.txt"]  # 目录内容不变
+        assert sorted(os.listdir(rroot)) == ["a.txt"]  # 未产生 dst/basename 杂散拷贝
+
+    def test_apply_malformed_ops_collected_not_raised(self, tmp_path):
+        # M1:畸形 plan(如 copy 的 src=None)此前 TypeError 逃逸出 apply_sync——
+        # _exec_op 必须把任何异常都按失败收集(不抛),与 OSError 同待遇。
+        lroot, rroot = _mkpair(tmp_path, {"a.txt": "A"}, {"a.txt": "A"})
+        bad_ops = [
+            SyncOp("copy", None, os.path.join(rroot, "a.txt"), "overwrite"),  # src=None
+            SyncOp("delete", None, None, "orphan_delete"),                    # dst=None
+            SyncOp("bogus", None, os.path.join(rroot, "x.txt"), "weird"),     # 未知 kind
+        ]
+        res = apply_sync(SyncPlan(ops=bad_ops, counts={}, dst_root=rroot))
+        assert len(res.failed) == 3
+        assert [op.kind for op, _ in res.failed] == ["copy", "delete", "bogus"]
+        assert all(isinstance(msg, str) and msg for _, msg in res.failed)
+        assert res.done == []
 
     def test_apply_failure_collected_and_continues(self, tmp_path):
         lroot, rroot = _mkpair(tmp_path, {"a.txt": "A", "b.txt": "B"}, {"a.txt": "ro"})
