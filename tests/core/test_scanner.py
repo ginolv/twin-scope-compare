@@ -195,6 +195,12 @@ class TestCodepageTolerance:
         assert self._one(tmp_path, self.TEXT.encode("gbk"), self.TEXT.encode("utf-8"),
                          ignore_codepage=True) is T.EntryStatus.SAME
 
+    def test_oversized_pair_skips_slow_path_when_on(self, tmp_path, monkeypatch):
+        # 大小护栏(评审 Important):超限文件不整载解码,按解码失败语义维持「不同」
+        monkeypatch.setattr("twinscope.core.scan.scanner._CODEPAGE_MAX_BYTES", 10)
+        assert self._one(tmp_path, self.TEXT.encode("gbk"), self.TEXT.encode("utf-8"),
+                         ignore_codepage=True) is T.EntryStatus.DIFFERENT
+
     def test_gbk_vs_utf8_same_text_different_by_default(self, tmp_path):
         assert self._one(tmp_path, self.TEXT.encode("gbk"),
                          self.TEXT.encode("utf-8")) is T.EntryStatus.DIFFERENT

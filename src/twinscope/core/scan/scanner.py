@@ -27,9 +27,16 @@ def _to_os_path(root: str, relpath: str) -> str:
     return os.path.join(root, *relpath.split("/"))
 
 
+# 慢路径大小护栏(评审 Important):_decoded_text 整文件载入+解码不可插检,
+# 超大文本对开着容忍会 2×文件大小驻内存;超限直接按「解码失败」语义维持不同。
+_CODEPAGE_MAX_BYTES = 16 * 1024 * 1024
+
+
 def _decoded_text(path: str, token: CancellationToken | None) -> str | None:
-    """整文件读入并探测解码;疑似二进制或解码异常返回 None(视为解码失败)。"""
+    """整文件读入并探测解码;疑似二进制、超护栏或解码异常返回 None(视为解码失败)。"""
     try:
+        if os.path.getsize(path) > _CODEPAGE_MAX_BYTES:
+            return None  # 超护栏:不整载(大文件容忍价值低、内存风险高)
         if token is not None:
             token.check()
         with open(path, "rb") as f:
