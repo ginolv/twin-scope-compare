@@ -35,14 +35,20 @@ def test_toolbar_actions_have_icons(qapp, tmp_path, monkeypatch):
     assert all(not a.icon().isNull() for a in acts), "工具栏动作须全部有图标"
 
 
-def test_theme_switch_repaints_icons(qapp, tmp_path, monkeypatch):
-    """主题切换重建图标:明暗两套取 palette 文字色,像素应不同。"""
-    w = make_mw(qapp, monkeypatch)
-    before = w.act_compare.icon().pixmap(32, 32).toImage()
-    w._set_theme("dark")
-    after = w.act_compare.icon().pixmap(32, 32).toImage()
-    assert before != after, "主题切换后图标应重绘(颜色随主题)"
-    w._set_theme("light")
+def test_icons_are_colorful(qapp):
+    """用户要求「颜色鲜艳」:图标画布含高饱和度像素(非灰黑单色简笔)。"""
+    for key in ("save", "compare", "new"):
+        img = icons.action_icon(key).pixmap(32, 32).toImage()
+        sat = [img.pixelColor(x, y).saturationF()
+               for x in range(0, 32, 2) for y in range(0, 32, 2)
+               if img.pixelColor(x, y).alpha() > 40]
+        assert sat and max(sat) > 0.3, f"图标 {key} 应含鲜艳色"
+    for key in ("folder", "hex"):
+        img = icons.card_icon(key).pixmap(48, 48).toImage()
+        sat = [img.pixelColor(x, y).saturationF()
+               for x in range(0, 48, 3) for y in range(0, 48, 3)
+               if img.pixelColor(x, y).alpha() > 40]
+        assert sat and max(sat) > 0.35, f"卡片 {key} 渐变底应鲜艳"
 
 
 def test_home_cards_have_icons(qapp):
