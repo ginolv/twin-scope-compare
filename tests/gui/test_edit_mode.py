@@ -503,3 +503,29 @@ def test_close_event_clean_sessions_close_without_dialog(qapp, tmp_path, monkeyp
     qapp.processEvents()
     assert calls == [], "无脏会话 → 关闭不弹确认"
     assert not w.isVisible()
+
+
+# ---- 编辑态语法高亮(用户报告 BUG):非 file 侧沿用文件侧语言 ----
+
+def test_editor_highlight_lang_fallback_from_file_side(qapp, tmp_path):
+    """file(.py)+clipboard:粘贴板侧编辑态应有语法颜色(沿用文件侧语言)。"""
+    a = tmp_path / "a.py"
+    a.write_text("def foo():\n    return 1\n", encoding="utf-8")
+    s = TextCompareSession(
+        view_colors("light"), SideSource.file(str(a)), SideSource.clipboard("x = 1\n"),
+        kind=SessionKind.TEXT_COMPARE,
+    )
+    assert s.editor_view is not None
+    assert s.editor_view._side_langs == {"left": "python", "right": "python"}, \
+        "粘贴板侧沿用文件侧语言(此前 None=无高亮)"
+    hl = s.editor_view._highlighters["right"]
+    assert hl._lang == "python"
+
+
+def test_editor_highlight_lang_none_when_no_file_side(qapp):
+    """双侧均无文件来源(clipboard+blank):无从判定语言,维持 None。"""
+    s = TextCompareSession(
+        view_colors("light"), SideSource.clipboard("x = 1\n"), SideSource.blank(""),
+        kind=SessionKind.TEXT_COMPARE,
+    )
+    assert s.editor_view._side_langs == {"left": None, "right": None}

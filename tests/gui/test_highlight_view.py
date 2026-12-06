@@ -120,7 +120,7 @@ def test_session_editor_route_per_side_languages(qapp, tmp_path):
     s = TextCompareSession(view_colors("light"), SideSource.file(str(f)), SideSource.blank(""))
     assert s.editor_view is not None
     assert s.editor_view._side_langs["left"] == "python"
-    assert s.editor_view._side_langs["right"] is None  # blank 侧无语言
+    assert s.editor_view._side_langs["right"] == "python"  # blank 侧沿用文件侧语言(用户报告修复)
     s.set_highlight_enabled(False)
     assert s.editor_view._highlighters["left"]._lexer is None
     s.set_highlight_enabled(True)

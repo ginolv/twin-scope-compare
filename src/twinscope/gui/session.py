@@ -536,12 +536,17 @@ class TextCompareSession(SessionView):
         def _lang_of(src: SideSource) -> str | None:
             return detect_language(src.value) if src.kind == "file" else None
 
-        self._hl_lang = _lang_of(self.l_src)
+        langs = {"left": _lang_of(self.l_src), "right": _lang_of(self.r_src)}
+        # 文本比较三源(用户报告 BUG):粘贴板/空白侧无扩展名可依 → 沿用文件侧
+        # 语言(同会话两侧同类型是常态),否则编辑模式该侧永远无语法颜色。
+        fallback = next((v for v in langs.values() if v), None)
+        langs = {k: v if v is not None else fallback for k, v in langs.items()}
+        self._hl_lang = langs["left"]
         if self.text_view is not None:
             self.text_view.set_language(self._hl_lang if self._hl_on else None)
         if self.editor_view is not None:
-            self.editor_view.set_side_language("left", _lang_of(self.l_src))
-            self.editor_view.set_side_language("right", _lang_of(self.r_src))
+            self.editor_view.set_side_language("left", langs["left"])
+            self.editor_view.set_side_language("right", langs["right"])
 
     def set_highlight_enabled(self, on: bool) -> None:
         """语法高亮开关(Task 2):转发当前视图;富视图关 = set_language(None) 缓存原语言。"""
