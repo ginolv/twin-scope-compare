@@ -56,7 +56,7 @@ def _group_menu(w):
 # ---- 入口:五卡 / 菜单 ----
 
 def test_cards_include_hex_as_fifth(qapp):
-    assert len(CARDS) == 5
+    assert len(CARDS) == 7  # 用户报告:补三方/图片两卡(4+3 两行网格)
     assert ("hex", "十六进制比较", "字节级网格对比\n支持大文件分块读取") in CARDS
     assert CARDS[4][0] == "hex"
     home = HomeWidget()

@@ -29,7 +29,7 @@ from ..core.table import TableDiffResult, align_tables, parse_table
 from ..core.types import CompareMode, CompareOptions, DiffOptions
 from .app_icon import build_icon
 from .home import HomeWidget
-from .icons import action_icon
+from .icons import action_icon, card_icon
 from .image_view import ImageSessionView
 from .options_dialog import OPTION_DEFAULTS, OptionsDialog
 from .session import (
@@ -363,24 +363,31 @@ class MainWindow(QMainWindow):
         m_file = self.menuBar().addMenu("文件(&F)")
         m_new = m_file.addMenu("新建会话")
         act_nf = QAction("文件夹比较", self)
+        act_nf.setIcon(card_icon("folder"))
         act_nf.triggered.connect(lambda: self._on_card("folder"))
         m_new.addAction(act_nf)
         act_nt = QAction("文件比较", self)
+        act_nt.setIcon(card_icon("text"))
         act_nt.triggered.connect(lambda: self._on_card("text"))
         m_new.addAction(act_nt)
         act_ntc = QAction("文本比较", self)
+        act_ntc.setIcon(card_icon("compare"))
         act_ntc.triggered.connect(lambda: self._on_card("compare"))
         m_new.addAction(act_ntc)
         act_ntb = QAction("表格比较", self)  # 表格比较(phase2 §5)
+        act_ntb.setIcon(card_icon("table"))
         act_ntb.triggered.connect(lambda: self._on_card("table"))
         m_new.addAction(act_ntb)
         act_nhx = QAction("十六进制比较", self)  # 十六进制比较(phase3 §5)
+        act_nhx.setIcon(card_icon("hex"))
         act_nhx.triggered.connect(lambda: self._on_card("hex"))
         m_new.addAction(act_nhx)
         act_ntr = QAction("三方文件比较", self)
+        act_ntr.setIcon(card_icon("triple"))
         act_ntr.triggered.connect(lambda: self._on_card("triple"))
         m_new.addAction(act_ntr)
         act_ni = QAction("图片比较", self)
+        act_ni.setIcon(card_icon("image"))
         act_ni.triggered.connect(lambda: self._on_card("image"))
         m_new.addAction(act_ni)
         m_file.addSeparator()

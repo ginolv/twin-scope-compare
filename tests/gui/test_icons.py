@@ -56,3 +56,13 @@ def test_home_cards_have_icons(qapp):
     h.refresh_icons()
     for key, b in h._cards.items():
         assert not b.icon().isNull(), f"卡片 {key} 须有图标"
+
+
+def test_new_session_menu_items_have_icons(qapp, tmp_path, monkeypatch):
+    """用户报告:菜单也需要图标——新建会话子菜单 7 项 = 卡片同源图标。"""
+    w = make_mw(qapp, monkeypatch)
+    m_file = w.menuBar().actions()[0].menu()
+    m_new = next(a for a in m_file.actions() if a.menu() is not None).menu()
+    icons = [a.icon() for a in m_new.actions()]
+    assert len(icons) == 7
+    assert all(not ic.isNull() for ic in icons), "新建会话菜单项须全部有图标"

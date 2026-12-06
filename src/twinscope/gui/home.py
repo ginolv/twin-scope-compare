@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from .icons import card_icon
 
@@ -16,7 +16,9 @@ CARDS = (("folder", "文件夹比较", "递归比较两个目录\n双击文件�
          ("text", "文件比较", "并排对比两个文件的逐行差异"),
          ("compare", "文本比较", "每侧来源可选:文件 / 粘贴板 / 空白\n非全文件来源实时编辑比较"),
          ("table", "表格比较", "CSV/TSV 双表逐单元格对比"),
-         ("hex", "十六进制比较", "字节级网格对比\n支持大文件分块读取"))
+         ("hex", "十六进制比较", "字节级网格对比\n支持大文件分块读取"),
+         ("triple", "三方文件比较", "三栏同步只读对比\na(左栏)为基准配对差异"),
+         ("image", "图片比较", "PNG/JPEG/BMP/GIF/WebP/TIFF\n容差重算与差异统计"))
 
 
 class HomeWidget(QWidget):
@@ -39,8 +41,11 @@ class HomeWidget(QWidget):
         lay.addWidget(title)
         lay.addWidget(sub)
         lay.addSpacing(24)
-        row = QHBoxLayout()
-        row.addStretch()
+        # 7 张卡两行网格(4+3):单行 7 张过宽;行列间距与卡片尺寸沿用一期观感
+        grid = QGridLayout()
+        grid.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(16)
         self._cards: dict[str, QPushButton] = {}
         for i, (key, name, desc) in enumerate(CARDS):
             b = QPushButton(name)
@@ -51,12 +56,10 @@ class HomeWidget(QWidget):
             b.clicked.connect(lambda _=False, k=key: self.cardClicked.emit(k))
             self._cards[key] = b
             setattr(self, f"btn_{key}_card", b)
-            row.addWidget(b)
-            if i < len(CARDS) - 1:
-                row.addSpacing(16)
-        row.addStretch()
-        lay.addLayout(row)
+            grid.addWidget(b, i // 4, i % 4)
+        lay.addLayout(grid)
         self._title_font_size = 20
+        self.refresh_icons()  # 构造期即配图标(主窗按主题再刷新重建)
 
     def refresh_icons(self) -> None:
         """卡片程序化图标(用户报告:卡片未添加图标支持);随主题由主窗刷新重建。"""

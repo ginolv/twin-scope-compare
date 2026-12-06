@@ -116,6 +116,22 @@ _CARD_SVGS = {
                  '<line x1="19" y1="8" x2="19" y2="40"/><line x1="29.5" y1="8" x2="29.5" y2="40"/></g>'
                  '<rect x="19.8" y="19.8" width="8.9" height="9.4" rx="1.5" fill="#ffd8a8"/>',
                  "#22b8cf", "#0e7d94"),
+    # 三方文件比较:玫红渐变 + 白三栏
+    "triple": _card('<g stroke="#fff" stroke-width="2.6" fill="none">'
+                    '<rect x="6" y="12" width="10" height="24" rx="2"/>'
+                    '<rect x="19" y="12" width="10" height="24" rx="2"/>'
+                    '<rect x="32" y="12" width="10" height="24" rx="2"/></g>'
+                    '<g stroke="#fff" stroke-width="2" stroke-linecap="round">'
+                    '<line x1="8.5" y1="18" x2="13.5" y2="18"/><line x1="21.5" y1="18" x2="26.5" y2="18"/>'
+                    '<line x1="34.5" y1="18" x2="39.5" y2="18"/></g>', "#f0439c", "#c2247a"),
+    # 图片比较:天蓝渐变 + 白相片双山
+    "image": _card('<g stroke="#fff" stroke-width="2.6" fill="none" stroke-linejoin="round">'
+                   '<rect x="8" y="10" width="32" height="28" rx="2.5"/></g>'
+                   '<circle cx="17" cy="17.5" r="2.6" fill="#fff"/>'
+                   '<g fill="#fff">'
+                   '<polygon points="12,32 19.5,22 25,29 28.5,25 36,32 36,34 12,34"/>'
+                   '<polygon points="25,34 31,28.5 36,33 36,34 25,34" opacity="0.7"/></g>',
+                   "#38bdf8", "#0284c7"),
 }
 
 ACTION_KEYS = tuple(_ACTION_SVGS)
@@ -124,14 +140,16 @@ CARD_KEYS = tuple(_CARD_SVGS)
 
 def _svg_icon(svg: str, size: int) -> QIcon:
     renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
-    pm = QPixmap(size, size)
-    pm.fill(Qt.GlobalColor.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    renderer.render(p, QRectF(0, 0, size, size))
-    p.end()
     ic = QIcon()
-    ic.addPixmap(pm)
+    # 多尺寸位图:菜单(16/20)与工具栏(24)取小图不糊,卡片取大图
+    for s in sorted({16, 24, 32, max(size, 48)}):
+        pm = QPixmap(s, s)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        renderer.render(p, QRectF(0, 0, s, s))
+        p.end()
+        ic.addPixmap(pm)
     return ic
 
 

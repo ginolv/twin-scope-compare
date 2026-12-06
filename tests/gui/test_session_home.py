@@ -46,3 +46,17 @@ def test_home_three_cards(qapp):
     home.cardClicked.connect(lambda k: got.append(k))
     home.btn_text_card.click()
     assert got == ["text"]
+
+
+def test_home_seven_cards_with_triple_and_image(qapp):
+    """用户报告:卡片补三方/图片——七卡齐全,点击发出对应 key。"""
+    home = HomeWidget()
+    home.show()
+    assert home.btn_triple_card.text() == "三方文件比较"
+    assert home.btn_image_card.text() == "图片比较"
+    assert all(not b.icon().isNull() for b in home._cards.values()), "七卡须全部有图标"
+    got = []
+    home.cardClicked.connect(got.append)
+    home.btn_triple_card.click()
+    home.btn_image_card.click()
+    assert got == ["triple", "image"]
