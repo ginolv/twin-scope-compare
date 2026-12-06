@@ -310,15 +310,22 @@ class DiffTextView(QAbstractScrollArea):
             return hit
         r = self._result
         text = ""
+        cr_end = False
         if r is not None and 0 <= row < r.total_rows:
             m = r.mapping[row]
             ln = m.left if self._side == "left" else m.right
             if ln is not None:
                 source = r.left_lines if self._side == "left" else r.right_lines
-                text = strip_eol(source[ln])
+                raw = source[ln]
+                # 引擎切行保留完整行尾(keepends):CRLF 行尾 "\r\n"、LF 行尾 "\n"
+                cr_end = raw.endswith("\r\n")
+                text = strip_eol(raw)
         d = self._display
         if d.show_ws or d.wrap:
-            e, starts = expand_map(text, d.tab_w, d.show_ws, "¶" if d.show_ws else "")
+            # 行尾符可视化区分(BUG 2 后续):CRLF 行(按 \n 切后尾残留 \r)= ↵¶,
+            # LF 行 = ¶ —— 行尾符差异肉眼可辨(\r=↵ 与 tab=→、空格=· 同族箭头风格)
+            mark = ("↵¶" if cr_end else "¶") if d.show_ws else ""
+            e, starts = expand_map(text, d.tab_w, d.show_ws, mark)
             if d.wrap:
                 w = max(1, self.viewport().width() - self.GUTTER_W - 6)
                 lay = (e, starts, _wrap_breaks(e, w, self._metrics))

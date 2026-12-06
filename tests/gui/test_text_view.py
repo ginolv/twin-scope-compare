@@ -185,3 +185,29 @@ def test_content_diff_no_eol_reason(qapp):
     v.set_result(_two_hunk_result())
     assert v._eol_hunks == set()
     assert not any("换行符差异" in m for m in msgs)
+
+
+# ---- 行尾符可视化区分(BUG 2 后续):显示空白字符时 CRLF=↵¶ / LF=¶ ----
+
+def test_show_ws_distinguishes_crlf_and_lf_eol(qapp):
+    v = _view()
+    v.show()
+    res = compare("a\r\nb\n", "x\r\ny\n", BUILT_IN["default"])
+    v.set_result(res)
+    v.set_display(True, False, 4)
+    assert v.left._row_layout(0)[0].endswith("↵¶"), "CRLF 行尾 = ↵¶"
+    assert v.left._row_layout(1)[0].endswith("¶") and not v.left._row_layout(1)[0].endswith("↵¶"), \
+        "LF 行尾 = ¶(无 ↵)"
+    assert v.right._row_layout(0)[0].endswith("↵¶")
+    assert v.right._row_layout(1)[0].endswith("¶")
+
+
+def test_show_ws_off_keeps_plain_eol(qapp):
+    """显示空白关:无行尾标记(现状不变)。"""
+    v = _view()
+    v.show()
+    res = compare("a\r\nb\n", "x\r\ny\n", BUILT_IN["default"])
+    v.set_result(res)
+    v.set_display(False, False, 4)
+    assert v.left._row_layout(0)[0] == "a"
+    assert v.left._row_layout(1)[0] == "b"
