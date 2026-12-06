@@ -270,7 +270,7 @@ class DiffTextView(QAbstractScrollArea):
         故替换 InlineSpanCache 实例而非 clear()。
         """
         g = Granularity.CHAR if str(granularity) == "char" else Granularity.WORD
-        if g is not self._inline._g:
+        if g is not self._inline.granularity:
             self._inline = InlineSpanCache(g)
         self._show_inline = bool(show)
         self.viewport().update()

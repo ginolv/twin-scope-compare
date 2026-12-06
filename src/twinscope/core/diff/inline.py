@@ -68,6 +68,11 @@ class InlineSpanCache:
         self._g = granularity
         self._cache: dict[int, tuple[tuple[InlineSpan, ...], tuple[InlineSpan, ...]]] = {}
 
+    @property
+    def granularity(self) -> Granularity:
+        """当前粒度(评审 M1:替代外部直读私有 _g)。"""
+        return self._g
+
     def spans_for(
         self, row: int, left_line: str, right_line: str
     ) -> tuple[tuple[InlineSpan, ...], tuple[InlineSpan, ...]]:

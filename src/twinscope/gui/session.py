@@ -335,6 +335,7 @@ class TextCompareSession(SessionView):
         self._apply_languages()  # Task 2:按各侧来源设置语法高亮语言(含编辑态重建后的重套)
         self._apply_display()  # Task 6:新建/切换路由的视图按会话缓存值套用显示控制
         self._apply_inline()  # 四期 T7:行内差异粒度/开关按会话缓存值重放(富视图)
+        self._apply_tab_spaces()  # 四期 T7(评审 I1):编辑器重建后重放 Tab 空格缓存
 
     # ---- 编辑模式状态机(Task 3) ----
     @property
@@ -570,11 +571,15 @@ class TextCompareSession(SessionView):
         if self.text_view is not None:
             self.text_view.set_inline_options(g, sh)
 
+    def _apply_tab_spaces(self) -> None:
+        """编辑器视图重建后重放 Tab 空格缓存(评审 I1:与 _apply_display/_apply_inline 同构)。"""
+        if self.editor_view is not None:
+            self.editor_view.set_tab_spaces(self._tab_spaces)
+
     def set_tab_spaces(self, on: bool) -> None:
         """Tab 键插入空格广播:缓存并转发编辑器视图(富视图只读无 Tab 行为,仅缓存)。"""
         self._tab_spaces = bool(on)
-        if self.editor_view is not None:
-            self.editor_view.set_tab_spaces(self._tab_spaces)
+        self._apply_tab_spaces()
 
     def set_colors(self, colors: ViewColors) -> None:
         """颜色定制广播(四期 T5):缓存(路由重建复用)+ 转发当前路由视图。"""

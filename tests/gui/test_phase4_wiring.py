@@ -11,6 +11,7 @@
 """
 
 import fnmatch
+import sys
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
@@ -22,10 +23,10 @@ from twinscope.core.types import Granularity
 from twinscope.gui import main_window as mw
 from twinscope.gui.blank_text_view import TextEditorView
 from twinscope.gui.folder_view import FolderView
-from twinscope.gui.session import FolderSession, SessionKind, SideSource
+from twinscope.gui.session import FolderSession, SessionKind, SideSource, TextCompareSession
 from twinscope.gui.text_view import DiffTextView
 from twinscope.gui.theme import view_colors
-from tests.gui.helpers import wait_until, write_tree
+from tests.gui.helpers import two_files, wait_until, write_tree
 
 MOVED_HINT = "二进制文件,请用十六进制比较"
 
@@ -61,11 +62,11 @@ def test_inline_granularity_broadcast_char_spans(qapp):
     word = v._inline.spans_for(0, "aXbY", "abcd")[0]
     assert [(s.start, s.end) for s in word] == [(0, 4)]  # 词级:整词 span
     v.set_inline_options("char", True)
-    assert v._inline._g is Granularity.CHAR  # 换粒度:缓存按新粒度重建
+    assert v._inline.granularity is Granularity.CHAR  # 换粒度:缓存按新粒度重建
     spans = v._inline.spans_for(0, "aXbY", "abcd")[0]
     assert [(s.start, s.end) for s in spans] == [(1, 2), (3, 4)]  # 单字符 span
     v.set_inline_options("word", True)
-    assert v._inline._g is Granularity.WORD
+    assert v._inline.granularity is Granularity.WORD
     assert [(s.start, s.end) for s in v._inline.spans_for(0, "aXbY", "abcd")[0]] == [(0, 4)]
 
 
@@ -81,14 +82,14 @@ def test_inline_options_session_broadcast_and_rebuild(qapp, tmp_path):
     s = TextCompareSession(view_colors("light"), SideSource.file(str(f)), SideSource.file(str(g)))
     s.set_inline_options("char", False)
     for pane in (s.text_view.left, s.text_view.right):
-        assert pane._inline._g is Granularity.CHAR
+        assert pane._inline.granularity is Granularity.CHAR
         assert pane._show_inline is False
     s.set_view_mode("editing")
     s.set_view_mode("browse")  # 重建富视图 → 缓存值重放
-    assert s.text_view.left._inline._g is Granularity.CHAR
+    assert s.text_view.left._inline.granularity is Granularity.CHAR
     t = TripleTextView(view_colors("light"))
     t.set_inline_options("char", True)
-    assert all(p._inline._g is Granularity.CHAR for p in t.panes)
+    assert all(p._inline.granularity is Granularity.CHAR for p in t.panes)
 
 
 def test_main_window_broadcasts_inline_options(qapp, tmp_path):
@@ -104,7 +105,7 @@ def test_main_window_broadcasts_inline_options(qapp, tmp_path):
     opts["text/show_inline"] = False
     w._apply_options(opts)
     tv = w._sessions[0].text_view
-    assert tv.left._inline._g is Granularity.CHAR
+    assert tv.left._inline.granularity is Granularity.CHAR
     assert tv.left._show_inline is False and tv.right._show_inline is False
 
 
@@ -151,6 +152,28 @@ def test_tab_key_inserts_spaces_linked_to_tab_width(qapp):
     assert e.toPlainText() == " " * 12 + "\t\t"  # 关闭恢复原生 tab 字符
     QTest.keyClick(v.right_edit, Qt.Key.Key_Tab)
     assert v.right_edit.toPlainText() == "\t"  # 右侧同一拦截面(未开启 → 原生)
+
+
+def test_tab_intercept_skips_readonly_panes(qapp):
+    """评审 Critical:只读侧 Tab 不得被 insertText 绕过改写(isReadOnly 防护)。"""
+    v = TextEditorView(view_colors("light"), (False, "readonly side"), (True, ""))
+    assert v.left_edit.isReadOnly()
+    v.set_display(False, False, 4)
+    v.set_tab_spaces(True)
+    QTest.keyClick(v.left_edit, Qt.Key.Key_Tab)
+    assert v.left_edit.toPlainText() == "readonly side"  # 只读侧零改写
+    QTest.keyClick(v.right_edit, Qt.Key.Key_Tab)
+    assert v.right_edit.toPlainText() == "    "  # 可写侧不受影响
+
+
+def test_tab_spaces_replayed_on_editor_rebuild(qapp, tmp_path):
+    """评审 Important:编辑器视图重建(进出编辑态)重放 _tab_spaces 缓存。"""
+    a, b = two_files(tmp_path)
+    s = TextCompareSession(view_colors("light"), SideSource.file(a), SideSource.file(b))
+    s.set_tab_spaces(True)  # 浏览态广播:仅缓存(编辑器视图不存在)
+    assert s.editor_view is None
+    s.set_view_mode("editing")  # _build_view 重建 → 必须重放缓存
+    assert s.editor_view._tab_spaces is True
 
 
 def test_tab_spaces_broadcast_to_editor_sessions(qapp):
@@ -378,6 +401,9 @@ def test_folder_session_snapshot_scan_kwargs(qapp, tmp_path, monkeypatch):
 
 
 def test_drilldown_fnmatch_semantics_match_options_globs():
-    """glob 语义自检:fnmatch 对选项键的空格分隔 glob 直接可用(与实现同源)。"""
+    """glob 语义自检:fnmatch 对选项键的空格分隔 glob 直接可用(与实现同源);
+    Windows normcase 大小写不敏感是下钻路由的真实依赖(评审 M3 改强)。"""
     assert fnmatch.fnmatch("a.png", "*.png")
     assert fnmatch.fnmatch("x.frx", "*.frx")
+    if sys.platform == "win32":
+        assert fnmatch.fnmatch("A.PNG", "*.png")

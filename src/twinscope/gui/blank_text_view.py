@@ -331,12 +331,16 @@ class TextEditorView(SessionView):
         self._tab_spaces = bool(on)
 
     def eventFilter(self, obj, ev) -> bool:
-        """Tab 键拦截(四期 T7):开启且非 Shift+Tab 时插 n=tab_width 空格;其余放行。"""
+        """Tab 键拦截(四期 T7):开启、无 Shift/Ctrl 修饰且可写时插 n=tab_width 空格;其余放行。"""
         if (self._tab_spaces
                 and obj in (self.left_edit, self.right_edit)
                 and ev.type() == QEvent.Type.KeyPress
                 and ev.key() == Qt.Key.Key_Tab
-                and not (ev.modifiers() & Qt.KeyboardModifier.ShiftModifier)):
+                and not (ev.modifiers() & (Qt.KeyboardModifier.ShiftModifier
+                                           | Qt.KeyboardModifier.ControlModifier))
+                # 只读防护(评审 Critical):insertText 绕过 QPlainTextEdit 交互层只读,
+                # 不拦截会让只读侧(编辑模式下的 file 侧/换源只读 pane)被改写并置脏
+                and not obj.isReadOnly()):
             cur = obj.textCursor()
             cur.insertText(" " * max(1, self._tab_w))
             return True
