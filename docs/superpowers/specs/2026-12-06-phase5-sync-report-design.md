@@ -1,14 +1,15 @@
-# TwinScope Python 版 · 第五期设计:文件夹同步写操作 + 差异报告导出
+# TwinScope Python 版 · 第五期设计:文件夹同步写操作 + 差异报告导出(+追加需求)
 
-日期:2026-12-06
-状态:范围已确认(四动作全量/四覆盖策略/folder+text×四格式——用户三问裁决)
-前置:main@998b60a(732 tests);参照 C++ PRD FR-10(P1 子集,05 日志导出 P2 不做)、FR-11(01/02/03,04 PDF defer)
+日期:2026-12-06(追加需求 2026-12-07)
+状态:范围已确认(四动作全量/四覆盖策略/folder+text×四格式;追加三项见 §8)
+前置:main@998b60a(732 tests);参照 C++ PRD FR-10(P1 子集,05 日志导出 P2 不做)、FR-11(01/02/03,04 PDF defer)、FR-03-12 部分(查找替换)
 分支:`feature/phase5-sync-report`
 
 ## 1. 范围
 
 - **同步写操作**(FR-10):文件夹比较会话内,四动作×双方向 + dry-run 预演确认 + 四覆盖策略 + 执行进度/取消/失败汇总
 - **报告导出**(FR-11):文件夹(状态清单)与文本(差异内容)两类会话;HTML/纯文本/JSON/CSV 四格式;报告头;文本报告内嵌内容开关
+- **追加需求**(§8):保存备份 / 路径地址条 / 查找替换(regex+普通)
 - **不做**(明确):操作日志导出(P2)、PDF(P3)、其余会话类型报告、stdin/CLI
 
 ## 2. 同步引擎(core/sync.py,零 Qt)
@@ -51,4 +52,15 @@
 
 ## 7. defer(记录)
 
-操作日志导出(FR-10-05)、PDF(FR-11-04)、回收站删除、表格/图片/hex 报告、同步后自动局部刷新(本期 F5 全扫)
+操作日志导出(FR-10-05)、PDF(FR-11-04)、回收站删除、表格/图片/hex 报告、同步后自动局部刷新(本期 F5 全扫)、手动语言选择(高亮)、双非文件来源的查找语言判定
+
+## 8. 追加需求(2026-12-07)
+
+1. **保存备份**:Ctrl+S 写回真实文件前,先备份原文件到其所在目录。选项「文本视图→编辑器」组新增:`editor/backup_on_save`(默认 True)+ `editor/backup_suffix`(默认 `".bak"`;支持 `{timestamp}` 占位 → `%Y%m%d-%H%M%S`,如 `.{timestamp}.bak`);仅 file 侧写回备份(blank 另存为/clipboard 无目标不涉及)
+2. **路径地址条**:文件/文本比较视图顶部显示左右两栏被比较对象地址,文件夹视图显示左右根地址,三方视图显示三栏地址——各一 QLabel,长路径 elide+tooltip 全文;非文件来源显示「粘贴板」/「空白(临时)」;会话换源后刷新
+3. **查找替换**(FR-03-12 子集):富视图 `Ctrl+F` 非模态查找栏(输入+普通/regex 模式+大小写开关;从当前屏行起按投影行域匹配两侧行文本,循环;命中→跳转+行选区+状态行号);编辑器路由 `Ctrl+F` 查找 + `Ctrl+H` 替换栏(作用焦点侧文档;逐个/全部替换;regex 用 QRegularExpression,普通用字面);hex 已有 HexFindDialog 保持不动
+4. **语法高亮语言选择**(FR-03-08 扩展):
+   - **映射扩展**(core/highlight.py):新增后缀 C(.c/.h)/C++(.cpp/.cc/.hpp)/C#(.cs)/Java/JS(.js/.mjs/.cjs)/TS(.ts/.tsx)/Vue(.vue)/Go/HTML/XML/JSON/YAML/Shell(.sh/.bash/.zsh)/Python/Perl(.pl/.pm)/PHP/PowerShell(.ps1/.psm1)/Batch(.bat/.cmd)/Ruby(.rb)/Rust(.rs)/SQL/Basic(.bas/.vb/.vbs)/ASP(.asp/.aspx);Pygments lexer 名逐一核对实际可用性,不可用→无高亮并留档
+   - **Shebang 自动检测**:扩展名未命中时读文件首行(前 4KB)解析 `#!` 解释器(python/bash/sh/zsh/perl/php/ruby/node/pwsh 等→对应语言);扩展名命中优先,未命中回退 Shebang
+   - **会话级手动选择**:视图菜单「语法高亮语言」子菜单:自动(默认,按上述规则)/关闭 + 语言列表(分组);选择即时作用于当前会话(`manual_lang` 覆盖自动检测;仅当前会话不持久)
+5. **标签页管理**(FR-01 常规):文件菜单「关闭」组 + 标签右键菜单:关闭当前(Ctrl+W)/关闭其它/关闭全部/关闭左侧/关闭右侧;批量关闭逐个过脏检查(_confirm_discard),用户取消即中止剩余

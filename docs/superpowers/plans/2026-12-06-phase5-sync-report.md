@@ -139,7 +139,40 @@
 
 ---
 
-### Task 8: README + 终验收
+### Task 8: 语法高亮语言选择 + Shebang(追加需求 4)
+
+**Files:**
+- Modify: `src/twinscope/core/highlight.py`(映射扩展+detect_shebang/detect_language_auto)、`src/twinscope/gui/session.py`(manual_lang 覆盖)、`src/twinscope/gui/main_window.py`(视图菜单「语法高亮语言」子菜单)
+- Test: `tests/core/test_highlight.py` 增补 + `tests/gui/test_highlight_view.py` 增补
+
+**Interfaces:**
+- `EXT_MAP` 扩展(核对 Pygments 实际可用 lexer 名,逐一 get_lexer_by_name 验证;不可用→映射 None 并留档):C(.c/.h)/C++(.cpp/.cc/.cxx/.hpp)/C#(.cs)/Java/JS(.js/.mjs/.cjs)/TS(.ts/.tsx)/Vue(.vue)/Go/HTML(.html/.htm)/XML(.xml)/JSON/YAML(.yaml/.yml)/Shell(.sh/.bash/.zsh)/Python(.py/.pyw)/Perl(.pl/.pm)/PHP/PowerShell(.ps1/.psm1)/Batch(.bat/.cmd)/Ruby(.rb)/Rust(.rs)/SQL/Basic(.bas/.vb/.vbs)/ASP(.asp/.aspx)
+- `detect_shebang(first_line: str) -> str|None`:解释器名→语言(python3/python→python;bash/sh/zsh→bash;perl;php;ruby;node→javascript;pwsh/powershell→powershell)
+- `detect_language_auto(path: str) -> str|None`:扩展名命中→用之;未命中→读前 4KB 首行 Shebang;两者皆无→None(会话构造期小 IO 可接受)
+- `TextCompareSession.manual_lang: str | None | "auto"`(默认 "auto");`set_manual_lang(lang)` 即时重染当前视图(视图菜单选择);_apply_languages:manual 非 auto→直接用;auto→detect_language_auto
+- 视图菜单「语法高亮语言」子菜单:自动/关闭 + 语言列表(勾选态随当前会话同步;仅当前会话)
+- **测试矩阵(先红)**:新后缀映射抽查(CS/Go/Rust/Batch/PowerShell/Vue)/Shebang(#!python/bash/perl/node;扩展名优先;无扩展名脚本)/auto 组合/manual 覆盖即时生效/菜单勾选态同步
+
+- [ ] Step 1-4 TDD → Step 5 Commit `feat(core): 语法高亮映射扩展与 Shebang 自动检测+会话级手动选择`
+
+---
+
+### Task 9: 标签页管理(追加需求 5)
+
+**Files:**
+- Modify: `src/twinscope/gui/main_window.py`(文件菜单「关闭」组+tab 右键菜单+批量关闭辅助)
+- Test: `tests/gui/test_tab_management.py`
+
+**Interfaces:**
+- 动作:关闭当前(Ctrl+W)/关闭其它/关闭全部/关闭左侧/关闭右侧(菜单+tab contextMenu);批量关闭按索引序逐个走 _close_session(脏会话 _confirm_discard;用户取消即中止剩余——**取消语义=保留当前及之后所有未关标签**)
+- `close_tabs_except(keep_idx)`/`close_all_tabs()`/`close_tabs_range(range)` 辅助(均复用 _close_session 逐个路径,保证 dirty/cleanup 一致)
+- **测试矩阵(先红)**:关闭其它(保留当前)/关闭全部(含脏会话确认流:stub Save 放行全关/cancel 中止)/关闭左侧与右侧/空会话栈回首页/右键菜单存在
+
+- [ ] Step 1-4 TDD → Step 5 Commit `feat(gui): 标签页管理(关闭其它/全部/左/右+右键菜单)`
+
+---
+
+### Task 10: README + 终验收
 
 **Files:**
 - Modify: `README.md`
@@ -147,14 +180,14 @@
 
 **Interfaces:** 无新代码接口
 
-- [ ] Step 1 README:功能一览补(文件夹同步/报告导出/保存备份/路径地址条/查找替换);非目标更新(回收站/日志导出/PDF defer)
+- [ ] Step 1 README:功能一览补(文件夹同步/报告导出/保存备份/路径地址条/查找替换/语法高亮语言选择与 Shebang/标签管理);非目标更新
 - [ ] Step 2 终验收:全套件绿/ruff 零/offscreen 启动冒烟/六模式(TWINSCOPE_SETTINGS_DIR)/打包 onedir --icon 构建后清理
-- [ ] Step 3 Commit `docs: README 五期刷新(同步/报告/备份/路径条/查找替换)`(验收入 task-8-report)
+- [ ] Step 3 Commit `docs: README 五期刷新`(验收入 task-10-report)
 
 ---
 
 ## Self-Review(写作时已执行)
 
-1. **Spec 覆盖**:§2→T1/T2;§4→T3/T4;§3 流程→T2;§8-1→T5;§8-2→T6;§8-3→T7;§6 验收→T8。无缺口。
-2. **占位符**:T1「AlignedRow 真实字段核对」=显式现实核对委托(先例:myers 协议);无 TBD。
-3. **类型一致性**:SyncOp/SyncPlan/SyncResult T1 定义 T2 消费;FindBar 信号 T7 内聚;set_paths T6 内聚各容器;新键名 editor/backup_* T5 定义并与 DEFAULTS 快照一致。
+1. **Spec 覆盖**:§2→T1/T2;§4→T3/T4;§8-1→T5;§8-2→T6;§8-3→T7;§8-4→T8;§8-5→T9;§6 验收→T10。无缺口。
+2. **占位符**:T1「AlignedRow 真实字段核对」、T8「Pygments lexer 可用性逐一核对」=显式现实核对委托(先例:myers 协议);无 TBD。
+3. **类型一致性**:SyncOp/SyncPlan/SyncResult T1 定义 T2 消费;FindBar 信号 T7 内聚;set_paths T6 内聚;manual_lang T8 定义与 _apply_languages 一致。
