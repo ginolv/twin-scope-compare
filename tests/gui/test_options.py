@@ -1,4 +1,4 @@
-"""Task 10:选项对话框(四类/即时预览/持久化/回滚)与工具栏样式切换(FR-14-07 一期子集)。"""
+"""选项对话框(五类/即时预览/持久化/回滚)与工具栏样式切换(FR-14-07 一期子集起)。"""
 
 from PySide6.QtCore import QSettings, Qt
 
@@ -46,7 +46,7 @@ def _fresh_settings(tmp_path, monkeypatch):
 
 
 def test_option_defaults_match_settings_keys():
-    assert OPTION_DEFAULTS == DEFAULTS  # 设置键与默认值冻结(四期 17→26 键)
+    assert OPTION_DEFAULTS == DEFAULTS  # 设置键与默认值冻结(四期 16→25 键)
 
 
 def test_dialog_lists_five_categories(qapp):
