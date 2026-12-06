@@ -91,6 +91,9 @@ class TextDiffResult:
     identical: bool = False
     same_lines: int = 0
     diff_lines: int = 0
+    # 四期 Task 1 渲染标记:不改 hunk 结构与行对齐(关键简化裁决),未开启时为空
+    moved: frozenset[int] = frozenset()  # 移动块标记(左域行号;detect_moves 开关)
+    pairs: dict[int, int] = field(default_factory=dict)  # 相似行配对 左行→右行(similar_pairs 开关)
 
     @property
     def total_rows(self) -> int:

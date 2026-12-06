@@ -73,7 +73,8 @@ def test_core_third_party_allowlist():
                 continue
             if top in ("os", "sys", "re", "json", "hashlib", "threading", "time",
                        "dataclasses", "enum", "typing", "codecs", "collections",
-                       "pathlib", "io", "math", "shutil", "tempfile", "uuid", "csv"):
+                       "pathlib", "io", "math", "shutil", "tempfile", "uuid", "csv",
+                       "difflib"):  # difflib:相似行配对(四期 Task 1,标准库)
                 continue
             if top not in allowed:
                 bad.append(f"{py.name}: {mod}")

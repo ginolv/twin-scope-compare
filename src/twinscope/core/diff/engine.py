@@ -11,6 +11,7 @@ from ..types import (
 from ..text.linesplit import split_lines
 from ..rules.ruleset import RuleSet
 from .myers import LineIds, diff_ids
+from .postprocess import moved_left, pair_similar
 
 
 def build_hunks(runs: list[tuple[str, int]]) -> list[Hunk]:
@@ -104,6 +105,9 @@ def compare(
     rules: RuleSet,
     opt: DiffOptions | None = None,
     token: CancellationToken | None = None,
+    *,
+    detect_moves: bool = False,
+    similar_pairs: bool = False,
 ) -> TextDiffResult:
     opt = opt or DiffOptions()
     if token is not None:
@@ -156,7 +160,21 @@ def compare(
         if m.left is not None and m.right is not None and m.hunk == -1
     )
     diff = sum((h.a_end - h.a_start) + (h.b_end - h.b_start) for h in kept)
+
+    # 后处理开关:False=零调用 no-op(identical 快速路径同样依赖字段默认值为空)
+    moved: frozenset[int] = frozenset()
+    pairs: dict[int, int] = {}
+    if detect_moves or similar_pairs:
+        def get_line(is_left: bool, i: int) -> str:
+            return la[i] if is_left else rb[i]
+
+        if detect_moves:
+            moved = moved_left(mapping, get_line)
+        if similar_pairs:
+            pairs = pair_similar(mapping, get_line)
+
     return TextDiffResult(
         left_lines=la, right_lines=rb, hunks=kept, mapping=mapping,
         identical=False, same_lines=same, diff_lines=diff,
+        moved=moved, pairs=pairs,
     )
