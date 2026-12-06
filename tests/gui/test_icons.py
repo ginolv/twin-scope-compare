@@ -3,7 +3,8 @@ from PySide6.QtGui import QIcon
 
 from twinscope.gui import icons
 from twinscope.gui.home import HomeWidget
-from tests.gui.helpers import make_mw
+from twinscope.gui.session import SessionKind, SideSource
+from tests.gui.helpers import make_mw, two_files
 
 
 def _has_ink(icon: QIcon, size: int = 32) -> bool:
@@ -66,3 +67,19 @@ def test_new_session_menu_items_have_icons(qapp, tmp_path, monkeypatch):
     icons = [a.icon() for a in m_new.actions()]
     assert len(icons) == 7
     assert all(not ic.isNull() for ic in icons), "新建会话菜单项须全部有图标"
+
+
+def test_toolbar_new_keeps_sessions_and_pops_menu(qapp, tmp_path, monkeypatch):
+    """BUG 修复:有会话时工具栏「新建」弹菜单,不切首页(会话全部保留可达)。"""
+    w = make_mw(qapp, monkeypatch)
+    a, b = two_files(tmp_path)
+    w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
+    w._create_text_session(SideSource.clipboard("x\n"), SideSource.clipboard("y\n"),
+                           kind=SessionKind.TEXT_COMPARE)
+    assert w.stack.currentWidget() is w.tabs
+    caps: list = []
+    monkeypatch.setattr(w, "_show_new_menu", lambda menu: caps.append(menu))
+    w.act_home.trigger()
+    assert len(caps) == 1 and caps[0] is w.m_new, "新建按钮应弹出新建会话菜单"
+    assert len(w._sessions) == 2, "会话零丢失"
+    assert w.stack.currentWidget() is w.tabs, "不切首页(标签保持可见可达)"

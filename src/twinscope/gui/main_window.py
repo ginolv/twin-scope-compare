@@ -362,6 +362,7 @@ class MainWindow(QMainWindow):
     def _build_menus(self) -> None:
         m_file = self.menuBar().addMenu("文件(&F)")
         m_new = m_file.addMenu("新建会话")
+        self.m_new = m_new  # 工具栏「新建」弹出复用(BUG 修复:不再切首页)
         act_nf = QAction("文件夹比较", self)
         act_nf.setIcon(card_icon("folder"))
         act_nf.triggered.connect(lambda: self._on_card("folder"))
@@ -479,7 +480,10 @@ class MainWindow(QMainWindow):
         tb = self.addToolBar("主工具栏")
         tb.setMovable(False)
         act_home = QAction("新建", self)
-        act_home.triggered.connect(lambda: self.stack.setCurrentWidget(self.home))
+        # BUG 修复(用户报告):原实现 stack.setCurrentWidget(home)——有会话时把
+        # QStackedWidget 切到首页,tabs 整体隐藏且无返回路径,用户视角=会话全部丢失
+        # (违反 FR-01-07「有会话时首页让位」)。改为弹出新建会话菜单,不打断当前标签。
+        act_home.triggered.connect(self._on_toolbar_new)
         tb.addAction(act_home)
         self.act_compare = QAction("比较", self)
         self.act_compare.triggered.connect(self._run_current_compare)
@@ -519,6 +523,13 @@ class MainWindow(QMainWindow):
         self.act_home = act_home  # 图标刷新映射需要引用
         self._refresh_icons()
         self._toolbar = tb
+
+    def _on_toolbar_new(self) -> None:
+        """工具栏「新建」:在按钮旁弹出新建会话菜单(会话保持,类型选后直开 setup)。"""
+        self._show_new_menu(self.m_new)
+
+    def _show_new_menu(self, menu) -> None:
+        menu.exec(self.cursor().pos())
 
     def _refresh_icons(self) -> None:
         """按当前 palette 重建工具栏动作与首页卡片图标(主题切换时调用)。"""
