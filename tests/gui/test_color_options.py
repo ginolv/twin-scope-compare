@@ -281,9 +281,11 @@ def test_image_session_view_set_colors_rerenders(qapp):
     a, b, res = _pair()
     v = ImageSessionView(view_colors("light"))
     v.set_pair(a, b, res)
+    before = v.canvas.pixmap().toImage()  # 旧色(默认 #ff0000 叠加)基线
     v.set_colors(replace(view_colors("light"), image_diff_box="#0000ff"))
     assert v._colors.image_diff_box == "#0000ff"
-    assert v.canvas.pixmap() is not None  # 并排模式按新叠色重渲染
+    after = v.canvas.pixmap().toImage()
+    assert after != before  # 并排模式按新叠色真实重渲染(评审 Important:is-not-none 无判别力)
     v.mode = "blend"
     v._render()
-    assert v.canvas.pixmap() is not None  # 混合模式同源
+    assert v.canvas.pixmap().toImage() != before  # 混合模式同源
