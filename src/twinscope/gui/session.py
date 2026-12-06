@@ -395,10 +395,14 @@ class TextCompareSession(SessionView):
         self.editor_view.set_side_baseline(side, text)  # 基线 = 缓冲(\n 域);另一侧脏状态独立保留
         return "saved-as" if src.kind == "blank" else "saved"
 
-    def copy_side(self, side: str) -> bool:
-        """该侧光标行/选区复制到对侧映射位置(Task 4);浏览态(无编辑器视图)False。"""
+    def copy_side(self, side: str) -> str:
+        """该侧光标行/选区复制到对侧映射位置(Task 4)。
+
+        返回视图层三态:"inserted"/"duplicate"(差异已消除,重复复制 no-op)/
+        "none"(浏览态无编辑器视图或无从定位)。
+        """
         if self.editor_view is None:
-            return False
+            return "none"
         return self.editor_view.copy_to_other_side(side)
 
     def original_text(self, side: str) -> str | None:

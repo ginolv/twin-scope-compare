@@ -79,6 +79,7 @@ class TextEditorView(SessionView):
         self.stats_label = QLabel("键入后自动比较")
         # 最近一次 diff 结果(Task 4:copy_to_other_side 按其映射定位插入)
         self._last_result: TextDiffResult | None = None
+        self._last_copy: dict[str, tuple[str, ...]] = {}  # 重复复制防护(同侧上次复制文本)
         save_l = QPushButton("左另存为…")
         save_r = QPushButton("右另存为…")
         save_l.clicked.connect(lambda: self.save_as("left"))
@@ -168,21 +169,23 @@ class TextEditorView(SessionView):
         """两侧当前文本(Task 4 保存用)。"""
         return self.left_edit.toPlainText(), self.right_edit.toPlainText()
 
-    # ---- 复制到对侧(Task 4,FR-03-10/AC-03-10) ----
-    def copy_to_other_side(self, side: str) -> bool:
+    # ---- 复制到对侧(Task 4,FR-03-10/AC-03-10;重复防护=用户报告修复) ----
+    def copy_to_other_side(self, side: str) -> str:
         """当前侧光标行/选区 → 对侧 diff 映射位置**插入**(可原生撤销)。
 
         目标行:选区首行在对侧的映射行(RowMapping 为原文行号,None=填充);
         该行未映射(填充行/防抖未重算的新行)→ 最近已映射邻行映射位置之后插入;
         之前无已映射邻行 → 对侧首个映射行之前。
         插入语义:不删除对侧原有行(任务简报裁决 —— 结构化替换需行级删除编排,收益低)。
-        返回 True=已插入;False=无比较结果或两侧无任何映射行(无从定位,no-op)。
+        返回:"inserted"=已插入;"duplicate"=该差异已消除(对侧映射处或其紧邻上一行
+        已含相同行序列——上次复制的副本;重复复制只会制造重复)→ no-op;
+        "none"=无比较结果或两侧无任何映射行(无从定位,no-op)。
         """
         src = self.left_edit if side == "left" else self.right_edit
         dst = self.right_edit if side == "left" else self.left_edit
         r = self._last_result
         if r is None:
-            return False
+            return "none"
         # 原文行号 → 对侧原文行号(取自最近一次 diff 的行映射)
         fwd: dict[int, int] = {}
         bwd: dict[int, int] = {}
@@ -192,7 +195,7 @@ class TextEditorView(SessionView):
                 bwd[m.right] = m.left
         other = fwd if side == "left" else bwd
         if not other:
-            return False  # 两侧无任何映射行(单侧全填充/双空)→ 无锚点,不动作
+            return "none"  # 两侧无任何映射行(单侧全填充/双空)→ 无锚点,不动作
         cur = src.textCursor()
         a_lo = min(cur.selectionStart(), cur.selectionEnd())
         a_lo_blk = src.document().findBlock(a_lo).blockNumber()
@@ -210,11 +213,22 @@ class TextEditorView(SessionView):
             else:
                 target = min(other.values())
         lines = text.split("\n")
+        # 重复复制防护(用户报告 BUG 1):同一差异点(同侧同文本)复制后差异消除,
+        # 再次复制 → 对侧映射处(或其紧邻上一行,即上次插入的副本)已含相同行序列
+        # → no-op 不制造重复。不同文本的复制(含复制相同行)不受限。
+        key = tuple(lines)
+        if self._last_copy.get(side) == key:
+            dst_lines = dst.toPlainText().split("\n")
+            t = min(target, len(dst_lines) - len(lines))
+            for start in (t, t - 1):
+                if start >= 0 and dst_lines[start:start + len(lines)] == lines:
+                    return "duplicate"
+        self._last_copy[side] = key
         dst_cur = dst.textCursor()
         block = dst.document().findBlockByNumber(min(target, dst.document().blockCount() - 1))
         dst_cur.setPosition(block.position())
         dst_cur.insertText("\n".join(lines) + "\n")
-        return True
+        return "inserted"
 
     # ---- 语法高亮(Task 2:语言由会话层注入;开关即时生效) ----
     def set_side_language(self, side: str, lang: str | None) -> None:

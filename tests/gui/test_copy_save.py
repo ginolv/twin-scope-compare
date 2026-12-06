@@ -76,7 +76,7 @@ def test_copy_current_line_to_other_side(qapp, tmp_path):
     s = _editing_session(tmp_path)
     ev = s.editor_view
     _cursor_at(ev.left_edit, 0)  # 第 0 行行首,无选区
-    assert ev.copy_to_other_side("left") is True
+    assert ev.copy_to_other_side("left") == "inserted"
     # 插入语义:left 第 0 行插入到映射行(right 第 0 行)之前,原有内容后移
     assert ev.right_edit.toPlainText() == "alpha\nalpha\ngamma\n"
 
@@ -85,7 +85,7 @@ def test_copy_selection_inserts_at_mapped_position(qapp, tmp_path):
     s = _editing_session(tmp_path)
     ev = s.editor_view
     _cursor_at(ev.left_edit, 0, select_to=1)  # 选中左第 0-1 行
-    assert ev.copy_to_other_side("left") is True
+    assert ev.copy_to_other_side("left") == "inserted"
     assert ev.right_edit.toPlainText() == "alpha\nbeta\nalpha\ngamma\n", \
         "选区两行插入到映射行之前,原内容保留(插入语义,不替换)"
 
@@ -102,7 +102,7 @@ def test_copy_unmapped_line_after_nearest_mapped_neighbor(qapp, tmp_path):
     s.set_view_mode("editing")
     ev = s.editor_view
     _cursor_at(ev.left_edit, 2)  # 左第 2 行(delta)为单侧填充行,无映射
-    assert ev.copy_to_other_side("left") is True
+    assert ev.copy_to_other_side("left") == "inserted"
     # 最近已映射邻行 = 左第 1 行(→ 右第 1 行)→ 其后插入
     assert ev.right_edit.toPlainText() == "alpha\ngamma\ndelta\n"
 
@@ -111,12 +111,12 @@ def test_copy_returns_false_when_no_mapped_rows(qapp):
     from twinscope.gui.blank_text_view import TextEditorView
 
     v = TextEditorView(view_colors("light"), (True, "x\n"), (True, ""))  # 单侧全填充
-    assert v.copy_to_other_side("left") is False
+    assert v.copy_to_other_side("left") == "none"
     assert v.right_edit.toPlainText() == ""  # no-op
     v.left_edit.setPlainText("")
     v.right_edit.setPlainText("")
     v._recompute()  # 全同(双空)→ mapping 无任何映射行
-    assert v.copy_to_other_side("right") is False
+    assert v.copy_to_other_side("right") == "none"
     assert v.left_edit.toPlainText() == ""
 
 
@@ -125,7 +125,7 @@ def test_copy_without_result_returns_false(qapp):
 
     v = TextEditorView(view_colors("light"))  # 双空 → 构造期不重算,_last_result=None
     assert v._last_result is None
-    assert v.copy_to_other_side("left") is False
+    assert v.copy_to_other_side("left") == "none"
 
 
 def test_copy_undo_restores_original_and_diff(qapp, tmp_path):
@@ -133,7 +133,7 @@ def test_copy_undo_restores_original_and_diff(qapp, tmp_path):
     ev = s.editor_view
     before_stats = ev.stats_label.text()
     _cursor_at(ev.left_edit, 0)
-    assert ev.copy_to_other_side("left") is True
+    assert ev.copy_to_other_side("left") == "inserted"
     assert ev.right_edit.toPlainText() != "alpha\ngamma\n"
     ev._recompute()  # 插入后防抖重算(测试手动触发)
     assert ev.stats_label.text() != before_stats
@@ -371,11 +371,72 @@ def test_copy_attempt_in_browse_shows_hint(qapp, tmp_path, monkeypatch):
 def test_copy_side_forwarded_via_session(qapp, tmp_path):
     s = _editing_session(tmp_path)
     _cursor_at(s.editor_view.left_edit, 0)
-    assert s.copy_side("left") is True
+    assert s.copy_side("left") == "inserted"
     assert s.editor_view.right_edit.toPlainText() == "alpha\nalpha\ngamma\n"
     s.mark_clean()
     s.set_view_mode("browse")
-    assert s.copy_side("left") is False, "浏览态无编辑器视图 → False"
+    assert s.copy_side("left") == "none", "浏览态无编辑器视图 → none"
+
+
+# ---- 重复复制防护(用户报告 BUG 1):差异已消除后再复制 → duplicate no-op ----
+
+def test_copy_changed_line_twice_is_duplicate(qapp, tmp_path):
+    """changed 行对复制消除差异后,再次复制同一行 → duplicate(映射行已是副本)。"""
+    a = tmp_path / "a.txt"
+    a.write_text("alpha\nbeta\n", encoding="utf-8", newline="\n")
+    b = tmp_path / "b.txt"
+    b.write_text("alpha\ngamma\n", encoding="utf-8", newline="\n")
+    s = TextCompareSession(
+        view_colors("light"), SideSource.file(str(a)), SideSource.file(str(b)),
+        kind=SessionKind.TEXT,
+    )
+    s.set_view_mode("editing")
+    ev = s.editor_view
+    _cursor_at(ev.left_edit, 1)  # 左 beta ↔ 右 gamma(changed 对)
+    assert ev.copy_to_other_side("left") == "inserted"
+    assert ev.right_edit.toPlainText() == "alpha\nbeta\ngamma\n"
+    ev._recompute()  # 重算:beta 已映射,gamma 成单侧填充
+    _cursor_at(ev.left_edit, 1)  # 光标仍左行 1(beta)
+    assert ev.copy_to_other_side("left") == "duplicate", "差异已消除,重复复制被拒"
+    assert ev.right_edit.toPlainText() == "alpha\nbeta\ngamma\n", "零重复插入"
+
+
+def test_copy_after_copy_refill_is_duplicate(qapp, tmp_path):
+    """复制一次消除差异后再次复制同一行 → duplicate(用户报告场景)。"""
+    a = tmp_path / "a.txt"
+    a.write_text("alpha\nbeta\ndelta\n", encoding="utf-8", newline="\n")
+    b = tmp_path / "b.txt"
+    b.write_text("alpha\ngamma\n", encoding="utf-8", newline="\n")
+    s = TextCompareSession(
+        view_colors("light"), SideSource.file(str(a)), SideSource.file(str(b)),
+        kind=SessionKind.TEXT,
+    )
+    s.set_view_mode("editing")
+    ev = s.editor_view
+    _cursor_at(ev.left_edit, 2)  # delta → 右侧尾部插入
+    assert ev.copy_to_other_side("left") == "inserted"
+    assert ev.right_edit.toPlainText() == "alpha\ngamma\ndelta\n"
+    ev._recompute()  # 防抖重算:diff 消除(delta 已映射)
+    _cursor_at(ev.left_edit, 2)  # 光标仍在源行 delta
+    assert ev.copy_to_other_side("left") == "duplicate", "差异已消除,重复复制被拒"
+    assert ev.right_edit.toPlainText() == "alpha\ngamma\ndelta\n", "零重复插入"
+
+
+def test_duplicate_check_allows_real_diff_multiline(qapp, tmp_path):
+    """多行选区:目标处部分相似但序列不完全相同 → 真差异仍允许复制。"""
+    a = tmp_path / "a.txt"
+    a.write_text("alpha\nbeta\nx\ny\n", encoding="utf-8", newline="\n")
+    b = tmp_path / "b.txt"
+    b.write_text("alpha\nbeta\n", encoding="utf-8", newline="\n")
+    s = TextCompareSession(
+        view_colors("light"), SideSource.file(str(a)), SideSource.file(str(b)),
+        kind=SessionKind.TEXT,
+    )
+    s.set_view_mode("editing")
+    ev = s.editor_view
+    _cursor_at(ev.left_edit, 2, select_to=3)  # 选中 x\ny 两行
+    assert ev.copy_to_other_side("left") == "inserted"
+    assert ev.right_edit.toPlainText() == "alpha\nbeta\nx\ny\n"
 
 
 # ---- _confirm_discard 三选(Task 3 评审强制条件 1) ----

@@ -1264,8 +1264,11 @@ class MainWindow(QMainWindow):
                 or s.editor_view is None:
             self.statusBar().showMessage("进入编辑模式(F4)后可复制到对侧")
             return
-        if not s.copy_side(side):
+        st = s.copy_side(side)
+        if st == "none":
             self.statusBar().showMessage("两侧无已映射行,无法复制到对侧")
+        elif st == "duplicate":
+            self.statusBar().showMessage("该差异已消除(对侧已含相同内容),无需再次复制")
 
     def _refresh_tab_title(self, session: SessionView) -> None:
         """dirty 会话标题加 ● 前缀;干净还原(编辑器视图脏翻转时经 dirtyChanged 驱动)。"""
