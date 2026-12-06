@@ -20,6 +20,7 @@ from ..core.types import RowMapping, TextDiffResult
 from .folding import FoldSeg, fold_bar_label
 from .gutter import CenterGutter
 from .highlight_palette import highlight_palette
+from .overview_bar import OverviewBar
 from .theme import ViewColors, theme_name_of
 
 
@@ -840,12 +841,17 @@ class TextCompareView(QWidget):
         self.left = DiffTextView("left", colors, self)
         self.right = DiffTextView("right", colors, self)
         self.gutter = CenterGutter(colors, self)
+        # 差异概览条(FR-03-11 后半):两侧各嵌一条(各栏右缘追加)
+        self.bar_left = OverviewBar(colors, self)
+        self.bar_right = OverviewBar(colors, self)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         lay.addWidget(self.left, 1)
+        lay.addWidget(self.bar_left)
         lay.addWidget(self.gutter)
         lay.addWidget(self.right, 1)
+        lay.addWidget(self.bar_right)
         self._syncing = False
         self._hunk_pos = -1
         self._jumped = False
@@ -859,12 +865,16 @@ class TextCompareView(QWidget):
         self.left.fold_clicked.connect(self._on_fold_clicked)
         self.right.fold_clicked.connect(self._on_fold_clicked)
         self.gutter.jump_to.connect(self._on_gutter_jump)
+        self.bar_left.jump_requested.connect(self._on_overview_jump)
+        self.bar_right.jump_requested.connect(self._on_overview_jump)
 
     def set_colors(self, colors: ViewColors) -> None:
         self._colors = colors
         self.left.set_colors(colors)
         self.right.set_colors(colors)
         self.gutter.set_colors(colors)
+        self.bar_left.set_colors(colors)
+        self.bar_right.set_colors(colors)
 
     def set_font(self, family: str, size: int) -> None:
         self.left.set_font(family, size)
@@ -878,6 +888,7 @@ class TextCompareView(QWidget):
         self.right.set_result(result)
         self.gutter.set_result(result)
         self.gutter.set_line_height(self.left.line_height)
+        self._update_overview_domain()
         self._update_gutter_viewport()
 
     def set_language(self, lang: str | None) -> None:
@@ -921,6 +932,7 @@ class TextCompareView(QWidget):
         """控制器状态变化后刷新两栏投影与 gutter(滚动位尽量保持)。"""
         self.left.refresh_projection()
         self.right.refresh_projection()
+        self._update_overview_domain()  # 投影变了 → hunk 投影行域重算
         self._update_gutter_viewport()
 
     def toggle_fold(self, seg_start: int) -> None:
@@ -969,6 +981,7 @@ class TextCompareView(QWidget):
     def _update_gutter_viewport(self) -> None:
         # gutter 仍按逻辑屏行定位色带:视口顶换算为逻辑行(折叠条 → 段起点锚)
         self.gutter.set_viewport(self.left.first_logical_row, self.left.visible_rows())
+        self._update_overview_viewport()
         if not self._jumped:
             return
         first = self.left.first_logical_row
@@ -979,6 +992,66 @@ class TextCompareView(QWidget):
             else:
                 break
         self._hunk_pos = pos
+
+    # ---- 差异概览条(FR-03-11 后半):投影行域同步 + 点击/拖动跳转 ----
+    def _overview_domain(self) -> tuple[int, list[tuple[int, int, str]]]:
+        """投影行域 hunk 块表:(可见项总数, [(首可见项, 末+1, 侧色键)])。
+
+        单趟 O(总行数) 求各 hunk 首行(与 row_for_hunk 逐个 O(N) 不同的更省路径),
+        再逐 hunk 二分到可见项索引 —— 之后概览条绘制只消费块表,与总行数无关
+        (10 万行域只传 hunks)。恒等快速路径(未接投影)二分退化为 O(1) 夹取。
+        """
+        v = self.left
+        res = v.result
+        if res is None:
+            return 0, []
+        firsts: dict[int, int] = {}
+        for row, m in enumerate(res.mapping):
+            if m.hunk >= 0 and m.hunk not in firsts:
+                firsts[m.hunk] = row
+        bands: list[tuple[int, int, str]] = []
+        for i, h in enumerate(res.hunks):
+            rs = firsts.get(i)
+            if rs is None:
+                continue
+            rows = max(h.a_end - h.a_start, h.b_end - h.b_start)
+            both = (h.a_end - h.a_start) > 0 and (h.b_end - h.b_start) > 0
+            kind = "both" if both else ("left" if h.a_end > h.a_start else "right")
+            s = v.row_to_visible_index(rs)
+            e = v.row_to_visible_index(rs + rows - 1) + 1
+            if e > s:
+                bands.append((s, e, kind))
+        return v.visible_count(), bands
+
+    def _update_overview_domain(self) -> None:
+        """重算并下发投影行域(set_result / 折叠投影变化两个同步点)。"""
+        total, bands = self._overview_domain()
+        self.bar_left.set_domain(total, bands)
+        self.bar_right.set_domain(total, bands)
+
+    def _update_overview_viewport(self) -> None:
+        """两侧概览条视口框随各自栏滚动同步(滚动/重排共用 _update_gutter_viewport 漏斗)。"""
+        for v, bar in ((self.left, self.bar_left), (self.right, self.bar_right)):
+            total = v.visible_count()
+            if total <= 0:
+                bar.set_viewport(0, -1)
+                continue
+            first = max(0, min(v.first_row, total - 1))
+            bar.set_viewport(first, min(first + v.visible_rows() - 1, total - 1))
+
+    def _on_overview_jump(self, vi: int) -> None:
+        """概览条点击/拖动 → 投影行号换算逻辑行,视口中心对齐由宿主执行。
+
+        落点为折叠条(收拢段)→ 先展开再滚(与 jump_diff 导航同语义);hunk 行
+        落地时同步 F7 游标(gutter 跳转同款),后续差异导航从该处继续。
+        """
+        row = self.left.visible_index_to_row(vi)
+        rows = self.left._hunk_rows
+        if row in rows:
+            self._hunk_pos = rows.index(row)
+            self._jumped = True
+        self._ensure_row_visible(row)
+        self._scroll_both(row)
 
     def _scroll_both(self, row: int) -> None:
         self.left.scroll_centered(row)
