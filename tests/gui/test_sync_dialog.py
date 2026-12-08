@@ -7,9 +7,11 @@ import time
 
 from PySide6.QtWidgets import QDialog
 
-from twinscope.core.sync import SyncAction, SyncResult
+from twinscope.core.sync import NEWER, SyncAction, SyncResult
 from twinscope.core.types import (
     AlignedRow,
+    CompareMode,
+    CompareOptions,
     EntryStatus,
     FolderDiffResult,
     FolderStats,
@@ -100,6 +102,7 @@ def test_sync_action_opens_dialog_and_rescans(qapp, monkeypatch, tmp_path):
     class _StubDlg:
         def __init__(self, sess, action, parent=None):
             self.session, self.action, self.executed = sess, action, True
+            self._invalid = False  # 主窗按 _invalid 门控 exec(契约属性)
             created.append(self)
 
         def exec(self):
@@ -153,6 +156,25 @@ def test_expand_scope_tooltip(qapp, tmp_path):
     dlg = sd.SyncDialog(s, SyncAction("to_right", "copy"))
     tip = dlg.tree.toolTip()
     assert "过滤" in tip and "规则" in tip  # 目录展开口径明示:不含过滤/忽略规则
+
+
+def test_tolerance_zero_is_honored_not_falsy(qapp, tmp_path):
+    """I1:容差 0.0 是合法值(选项 spin 允许 0,扫描按 0.0 生效)——sync 对话框的
+    update/newer 判定须按 0.0,不得被 `if tol` falsy 回退成默认 2.0。
+
+    钉死手法:行为面(双 mtime 相差 1s,<2.0 但 >0)+ 单元面(_tolerance 透传 0.0)。
+    """
+    s = _mk_session(tmp_path, _sample_rows(),
+                    lfiles={"a.txt": "L", "c.txt": "Lc"}, rfiles={"c.txt": "Rc"})
+    s.opt = CompareOptions(mode=CompareMode.CONTENT, tolerance_sec=0.0)
+    now = time.time()
+    os.utime(tmp_path / "l" / "c.txt", (now, now))          # 源侧新
+    os.utime(tmp_path / "r" / "c.txt", (now - 1.0, now - 1.0))  # 目标侧旧 1s
+    dlg = sd.SyncDialog(s, SyncAction("to_right", "update"))
+    assert dlg._tolerance() == 0.0  # 单元面:0.0 原样透传
+    # 行为面:0 容差下源新 1s 即判「较新」→ c.txt 复制;若回退 2.0 则无此 op
+    newer = [op for op in dlg.plan.ops if op.reason == NEWER]
+    assert [os.path.basename(op.dst) for op in newer] == ["c.txt"]
 
 
 def test_strategy_switch_changes_plan(qapp, tmp_path):
@@ -236,6 +258,89 @@ def test_value_error_shows_user_message(qapp, monkeypatch, tmp_path):
     assert dlg.plan is None  # 不进预演
     assert dlg.tree.topLevelItemCount() == 0
     assert not dlg.run_btn.isEnabled()
+
+
+def test_invalid_dialog_skips_exec_and_cleans_up(qapp, monkeypatch, tmp_path):
+    """I2:构造期 plan_sync ValueError 不阻止 exec(Qt 语义:exec 无论此前 reject
+    都会 show)——主窗须查 _invalid 跳过模态并 deleteLater 清理;错误框不重复
+    (critical 仅 _replan 内一次)。手法:类级探针 __init__/exec/deleteLater。"""
+    rows = [AlignedRow("../escape.txt", "escape.txt", False, EntryStatus.LEFT_ONLY,
+                       _vfs("../escape.txt"), None)]
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
+    write_tree(lp, {"x.txt": "1"})
+    rp.mkdir(parents=True, exist_ok=True)  # write_tree 空树不建目录,主窗门控要求两侧均存在
+    w = make_mw(qapp, monkeypatch)
+    w._create_folder_session(str(lp), str(rp))
+    session = w._sessions[0]
+    session.folder_view.set_result(
+        FolderDiffResult(list(rows), FolderStats(), str(lp), str(rp)))
+    criticals: list = []
+
+    class _Box:
+        @staticmethod
+        def critical(*a, **k):
+            criticals.append(a)
+
+    monkeypatch.setattr(sd, "QMessageBox", _Box)
+    created: list = []
+    execs: list = []
+    deletes: list = []
+    real_init = sd.SyncDialog.__init__
+
+    def spy_init(self, *a, **k):
+        real_init(self, *a, **k)
+        created.append(self)
+
+    monkeypatch.setattr(sd.SyncDialog, "__init__", spy_init)
+    monkeypatch.setattr(sd.SyncDialog, "exec", lambda self: execs.append(self))
+    monkeypatch.setattr(sd.SyncDialog, "deleteLater", lambda self: deletes.append(self))
+    reloads: list[str] = []
+    monkeypatch.setattr(session, "reload", lambda side="both": reloads.append(side))
+
+    w._open_sync_dialog("copy_to_right")
+
+    assert len(created) == 1
+    assert execs == []              # 修复前:exec 仍被调(越界场景不该弹模态)
+    assert created[0]._invalid is True
+    assert deletes == [created[0]]  # 跳过 exec 即清理
+    assert len(criticals) == 1      # 错误框仅 _replan 内一次
+    assert reloads == []
+
+
+def test_apply_worker_parented_to_dialog(qapp, monkeypatch, tmp_path):
+    """I3:Worker 须挂 parent=对话框——apply 收尾槽丢弃 _worker 引用后,C++ 对象仍由
+    对话框持有,运行中的 QThread 不会被析构(qFatal 面)。"""
+    s = _mk_session(tmp_path, _sample_rows(),
+                    lfiles={"a.txt": "L", "c.txt": "Lc"}, rfiles={"c.txt": "Rc"})
+    dlg = sd.SyncDialog(s, SyncAction("to_right", "copy"))
+    created: list = []
+    real_init = sd.Worker.__init__
+
+    def spy_init(self, fn, parent=None):
+        real_init(self, fn, parent)
+        created.append(self)
+
+    monkeypatch.setattr(sd.Worker, "__init__", spy_init)
+    dlg.run_btn.click()
+    wait_until(lambda: "完成" in dlg.result_label.text(), qapp)
+    assert created
+    assert created[0].parent() is dlg  # 修复前:parent 为 None(无主,引用即生命)
+
+
+def test_second_dialog_apply_after_first_completes(qapp, tmp_path):
+    """I3 回归:第一轮 apply 正常完成后,再开第二个同步对话框执行成功
+    (连续两轮 apply 不崩;析构时序难以直接断言,以回归钉死)。"""
+    s = _mk_session(tmp_path, _sample_rows(),
+                    lfiles={"a.txt": "L", "c.txt": "Lc"},
+                    rfiles={"b.txt": "Rb", "c.txt": "Rc"})
+    d1 = sd.SyncDialog(s, SyncAction("to_right", "copy"))
+    d1.run_btn.click()
+    wait_until(lambda: "完成 2 失败 0" in d1.result_label.text(), qapp)
+    d2 = sd.SyncDialog(s, SyncAction("to_left", "copy"))  # 同会话再开一轮
+    d2.run_btn.click()
+    wait_until(lambda: "完成 2 失败 0" in d2.result_label.text(), qapp)
+    assert not d2._running and d2.executed is True
 
 
 def _slow_apply_factory():

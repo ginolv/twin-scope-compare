@@ -89,9 +89,24 @@ twinscope
 | `twinscope dirA dirB` | 文件夹比较:立即扫描 |
 | 错误组合(路径不存在 / 超过 3 个 / 文件与文件夹混用) | 弹窗提示,回首页不建会话 |
 
-## 打包 GUI 为 exe(Windows,PyInstaller)
+## 打包 GUI 为可执行程序(PyInstaller)
 
-打包入口是 `packaging/launch.py`(绝对导入的启动器——PyInstaller 以脚本方式运行入口文件,包内相对导入会失效):
+**推荐:一键脚本 `packaging/build_exe.py`**(在任意目录直接执行,依赖已全收集,产物切换到其他工作目录仍可运行):
+
+```sh
+python packaging/build_exe.py                 # 目录模式 → dist/Twinscope/(可执行文件 + 同级 _internal/)
+python packaging/build_exe.py onefile --clean # 单文件 → dist/Twinscope-onefile
+python packaging/build_exe.py --install /usr/local/bin       # 构建后部署(onedir 部署整目录)
+python packaging/build_exe.py onedir --install /usr/lib/twinscope --link /usr/sbin/twinscope
+```
+
+脚本会显式收集 `PySide6`/`PySide6-Essentials`(含 Qt 插件与翻译)、`numpy`、`charset-normalizer`、`Pygments` 数据,并带上 `libpython*.so`。
+
+**部署注意(常见报错):** 目录模式的产物只在可执行文件所在目录查找 `_internal/` 与 `libpython`——只把 `Twinscope` 拷到 `/usr/sbin` 会报
+`Failed to load Python shared library '/usr/sbin/_internal/libpython3.14.so.1.0'`。
+必须整目录部署(`exe` 与 `_internal/` 同级),单文件模式则拷一个文件即可;需要 `twinscope` 出现在 PATH 时用符号链接指回真实产物。
+
+打包入口是 `packaging/launch.py`(绝对导入的启动器——PyInstaller 以脚本方式运行入口文件,包内相对导入会失效)。裸命令等价于脚本内部调用的内容:
 
 ```sh
 .venv/Scripts/python.exe -m pip install -e ".[dev]"   # dev 依赖已含 pyinstaller>=6
@@ -103,7 +118,7 @@ twinscope
 .venv/Scripts/python.exe -m PyInstaller --noconfirm --windowed --onefile --icon assets/twinscope.ico --name Twinscope-onefile packaging/launch.py
 ```
 
-`--windowed` 隐藏控制台;`--icon assets/twinscope.ico` 为 exe 提供程序图标(该 ICO 由 `tools/gen_icon.py` 程序化生成,勿手工编辑)。分发只需拷贝 `dist/Twinscope/` 目录(约 149 MB,含 PySide6 运行时)或单个 `Twinscope-onefile.exe`。构建产生的 `build/`、`dist/`、`*.spec` 已被 gitignore。
+`--windowed` 隐藏控制台;`--icon assets/twinscope.ico` 提供程序图标(该 ICO 由 `tools/gen_icon.py` 程序化生成,勿手工编辑)。Linux 上把 `--icon` 指向同一个 ICO 同样生效。分发只需拷贝 `dist/Twinscope/` 目录(约 200 MB,含 PySide6 运行时)或单文件产物。构建产生的 `build/`、`dist/`、`*.spec` 已被 gitignore。
 
 ## 测试
 

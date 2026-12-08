@@ -576,6 +576,11 @@ class MainWindow(QMainWindow):
             return
         action = next(a for k, _label, a in SYNC_MENU_ITEMS if k == key)
         dlg = SyncDialog(cur, action, parent=self)
+        if dlg._invalid:
+            # 构造期 plan_sync ValueError:错误框已在 _replan 内弹出;Qt 语义 exec
+            # 无论此前 reject 都会 show,故此处须显式跳过模态并清理
+            dlg.deleteLater()
+            return
         dlg.exec()
         if dlg.executed:
             cur.reload("both")

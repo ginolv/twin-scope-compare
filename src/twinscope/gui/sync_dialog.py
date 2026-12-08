@@ -106,12 +106,15 @@ class SyncDialog(QDialog):
         self._worker = None
         self._running = False
         self._executed = False  # apply 已启动(取消/完成后主窗据此重扫)
+        self._invalid = False   # 构造期 plan_sync ValueError(主窗据此跳过 exec 并清理)
         self._last_done = 0
         self.setWindowTitle(f"同步:{ACTION_SHORT[(action.direction, action.mode)]}")
         self.setMinimumWidth(640)
         self._build_ui()
         if not self._replan():
-            self.reject()  # ValueError 已提示;拒绝进入(不进预演)
+            # ValueError 已提示;Qt 语义下 exec 前的 reject 不阻止 show,真正的
+            # 拦截面是 _invalid(主窗 _open_sync_dialog 据此跳过模态并 deleteLater)
+            self.reject()
 
     # ---- UI ----
     def _build_ui(self) -> None:
@@ -189,7 +192,7 @@ class SyncDialog(QDialog):
     def _tolerance(self) -> float:
         opt = getattr(self._session, "opt", None)
         tol = getattr(opt, "tolerance_sec", None)
-        return float(tol) if tol else 2.0
+        return float(tol) if tol is not None else 2.0  # 0.0 合法,不得 falsy 回退
 
     def _replan(self) -> bool:
         """按当前策略重算 plan 并刷新;ValueError → 用户可见错误并返回 False。"""
@@ -203,6 +206,7 @@ class SyncDialog(QDialog):
             self._plan = plan_sync(left, right, rows, self._action, self.strategy,
                                    self._tolerance())
         except ValueError as exc:
+            self._invalid = True
             self._plan = None
             self._refresh_from_plan()
             self._show_plan_error(str(exc))
@@ -271,8 +275,13 @@ class SyncDialog(QDialog):
         self.progress.setRange(0, max(1, len(plan.ops)))
         self.progress.setValue(0)
         self.result_label.setText("正在执行…")
+        # parent=self:收尾槽丢引用后 C++ 对象仍由对话框持有,运行中的 QThread
+        # 不被析构(qFatal 面);finished→deleteLater 沿 main_window._worker_cleanup
+        # 先例延迟回收(finished 在 run() 返回后才发,删除必然安全)
         worker = Worker(lambda token, progress: apply_sync(
-            plan, token, lambda d, t, op: progress(d, t, f"{op.kind} {op.dst}")))
+            plan, token, lambda d, t, op: progress(d, t, f"{op.kind} {op.dst}")),
+            parent=self)
+        worker.finished.connect(worker.deleteLater)
         worker.progressed.connect(self._on_progress)
         worker.done.connect(self._apply_done)
         worker.failed.connect(self._apply_failed)
