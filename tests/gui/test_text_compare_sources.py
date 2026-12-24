@@ -35,8 +35,8 @@ def test_dialog_three_source_modes_with_linked_controls(qapp):
         assert mode.isVisible()
         assert mode.count() == 3
         assert [mode.itemText(i) for i in range(3)] == ["文件", "粘贴板", "空白"]
-        assert mode.currentIndex() == 0  # 默认来源=文件
-        assert dlg._rows[side]["row"].isVisible()  # 文件 → 路径选择器
+        assert mode.currentIndex() == 2  # 默认来源=空白(五期追加需求)
+        assert not dlg._rows[side]["row"].isVisible()  # 空白 → 无需路径选择器
         assert not dlg._rows[side]["clip_label"].isVisible()
     # 切剪贴板 → 路径行隐藏,字符数预览显示
     dlg.set_side_mode("left", "clipboard")
@@ -80,8 +80,8 @@ def test_empty_clipboard_side_red_hint_and_ok_disabled(qapp, tmp_path):
     cb = QApplication.clipboard()
     cb.clear()
     dlg = TextCompareSetupDialog()
-    # 默认两侧=文件且路径为空 → OK 禁用(未选择文件)
-    assert not _ok(dlg).isEnabled()
+    # 默认两侧=空白 → 无需输入即可比较
+    assert _ok(dlg).isEnabled()
     # 选剪贴板侧且剪贴板为空 → 红字 + 禁用
     QApplication.clipboard().clear()
     dlg.set_side_mode("left", "clipboard")
@@ -119,6 +119,8 @@ def test_file_side_nonexistent_path_red_hint_and_ok_disabled(qapp, tmp_path):
     good.write_text("x", encoding="utf-8")
     dlg.combo_left.setEditText(str(missing))
     dlg.combo_right.setEditText(str(good))
+    dlg.set_side_mode("left", "file")
+    dlg.set_side_mode("right", "file")
     assert not _ok(dlg).isEnabled()
     assert "#d32f2f" in dlg._rows["left"]["hint"].styleSheet()
     assert "文件不存在" in dlg._rows["left"]["hint"].text()
@@ -194,6 +196,7 @@ def test_compare_card_accept_clipboard_side_snapshots_in_main_thread(qapp, tmp_p
 
     def configure(dlg):
         dlg.combo_left.setEditText(f)
+        dlg.set_side_mode("left", "file")
         dlg.set_side_mode("right", "clipboard")
 
     _patch_exec(monkeypatch, configure)

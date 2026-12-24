@@ -24,9 +24,15 @@ from ..core.diff.engine import compare
 from ..core.rules.ruleset import BUILT_IN, RuleSet
 from ..core.types import TextDiffResult
 from .editor_highlighter import EditorHighlighter
+from .find_bar import first_match, make_regex, replace_matches
 from .highlight_palette import highlight_palette
 from .session import SessionKind, SessionView
 from .theme import ViewColors, theme_name_of
+
+
+def _blocks(doc) -> list:
+    """文档顶层块列表(PySide6 未绑定 QTextFrame.childList / QTextDocument.beginBlock)。"""
+    return [doc.findBlockByNumber(i) for i in range(doc.blockCount())]
 
 
 class TextEditorView(SessionView):
@@ -65,6 +71,7 @@ class TextEditorView(SessionView):
         # 语言由会话层按来源扩展名经 set_side_language 注入(本视图不持有 SideSource)
         self._side_langs: dict[str, str | None] = {"left": None, "right": None}
         self._hl_on = True
+        self._focus_side = "left"  # 最近获得焦点的一侧(查找/替换栏路由用)
         self._hl_palette = highlight_palette(theme_name_of(self._colors))
         self._highlighters = {
             "left": EditorHighlighter(self.left_edit.document(), None, self._hl_palette, True),
@@ -168,6 +175,115 @@ class TextEditorView(SessionView):
     def texts(self) -> tuple[str, str]:
         """两侧当前文本(Task 4 保存用)。"""
         return self.left_edit.toPlainText(), self.right_edit.toPlainText()
+
+    # ---- 查找/替换(FR-03-12 子集):作用于焦点侧文档,文本改动经防抖自动重算 ----
+    def focus_side(self) -> str:
+        """最近获得键盘焦点的一侧;打开查找栏后焦点会离开编辑器,故按记录而非实时问。"""
+        return self._focus_side
+
+    def _edit_of(self, side: str) -> QPlainTextEdit:
+        return self.left_edit if side == "left" else self.right_edit
+
+    def find_in_focus(
+        self,
+        query: str,
+        forward: bool = True,
+        is_regex: bool = False,
+        case_sensitive: bool = False,
+    ) -> tuple[str, int] | None:
+        """在焦点侧文档内查找(自当前行之后循环):命中 → 选中并滚动到位。
+
+        返回 (侧, 块行号);查询为空或未命中 → None。
+        """
+        if not query:
+            return None
+        side = self.focus_side()
+        edit = self._edit_of(side)
+        re_ = make_regex(query, is_regex, case_sensitive)
+        blocks = _blocks(edit.document())
+        n = len(blocks)
+        if n == 0:
+            return None
+        start = edit.textCursor().blockNumber() + (1 if forward else -1)
+        for k in range(n):
+            block = blocks[(start + k) % n]
+            off = first_match(block.text(), re_)
+            if off is None:
+                continue
+            pos, length = off
+            cur = QTextCursor(block)
+            # 偏移须为文档绝对位置:QTextCursor.setPosition 不以块为基准
+            cur.setPosition(block.position() + pos)
+            cur.setPosition(
+                block.position() + pos + length, QTextCursor.MoveMode.KeepAnchor
+            )
+            edit.setTextCursor(cur)
+            edit.centerCursor()  # QPlainTextEdit 无 scrollTo,居中即定位
+            return side, block.blockNumber()
+        return None
+
+    def replace_in_focus(
+        self,
+        query: str,
+        replacement: str,
+        is_regex: bool = False,
+        case_sensitive: bool = False,
+    ) -> tuple[str, int] | None:
+        """替换焦点侧下一个匹配(自当前选区之后);返回 (侧, 块行号)。
+
+        只读侧(非可编辑载荷)无替换语义 → None。
+        """
+        if not query:
+            return None
+        side = self.focus_side()
+        edit = self._edit_of(side)
+        if edit.isReadOnly():
+            return None
+        re_ = make_regex(query, is_regex, case_sensitive)
+        blocks = _blocks(edit.document())
+        start = edit.textCursor().blockNumber() + 1
+        for k in range(len(blocks)):
+            block = blocks[(start + k) % len(blocks)]
+            off = first_match(block.text(), re_)
+            if off is None:
+                continue
+            pos, length = off
+            cur = QTextCursor(block)
+            base = block.position()  # 文档绝对偏移(QTextCursor 不以块为基准)
+            cur.setPosition(base + pos)
+            cur.setPosition(base + pos + length, QTextCursor.MoveMode.KeepAnchor)
+            cur.insertText(replacement)
+            return side, block.blockNumber()
+        return None
+
+    def replace_all_in_focus(
+        self,
+        query: str,
+        replacement: str,
+        is_regex: bool = False,
+        case_sensitive: bool = False,
+    ) -> tuple[str, int]:
+        """焦点侧全文替换;返回 (侧, 替换次数)。只读侧或空查询 → 次数 0。
+
+        自后向前逐块替换:替换文本含换行会新增块,前向处理会使行号失效。
+        """
+        side = self.focus_side()
+        edit = self._edit_of(side)
+        if not query or edit.isReadOnly():
+            return side, 0
+        re_ = make_regex(query, is_regex, case_sensitive)
+        doc = edit.document()
+        count = 0
+        for i in range(doc.blockCount() - 1, -1, -1):
+            block = doc.findBlockByNumber(i)
+            new, n = replace_matches(block.text(), re_, replacement)
+            if n == 0:
+                continue
+            count += n
+            cur = QTextCursor(block)
+            cur.select(QTextCursor.SelectionType.BlockUnderCursor)
+            cur.insertText(new)
+        return side, count
 
     # ---- 复制到对侧(Task 4,FR-03-10/AC-03-10;重复防护=用户报告修复) ----
     def copy_to_other_side(self, side: str) -> str:
@@ -345,7 +461,9 @@ class TextEditorView(SessionView):
         self._tab_spaces = bool(on)
 
     def eventFilter(self, obj, ev) -> bool:
-        """Tab 键拦截(四期 T7):开启、无 Shift/Ctrl 修饰且可写时插 n=tab_width 空格;其余放行。"""
+        """Tab 键拦截(四期 T7)+ 焦点侧记录(查找/替换栏路由)。其余放行。"""
+        if ev.type() == QEvent.Type.FocusIn and obj in (self.left_edit, self.right_edit):
+            self._focus_side = "left" if obj is self.left_edit else "right"
         if (self._tab_spaces
                 and obj in (self.left_edit, self.right_edit)
                 and ev.type() == QEvent.Type.KeyPress

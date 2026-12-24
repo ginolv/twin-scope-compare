@@ -177,7 +177,8 @@ class TextCompareSetupDialog(QDialog):
         v.addWidget(t)
 
         self._rows: dict[str, dict] = {}
-        self._modes: dict[str, str] = {"left": "file", "right": "file"}
+        # 默认来源 = 空白(五期追加需求):两侧都无需先选文件即可开比较
+        self._modes: dict[str, str] = {"left": "blank", "right": "blank"}
         sides = QVBoxLayout()
         for side, label in (("left", "左侧来源"), ("right", "右侧来源")):
             wrap = QWidget()
@@ -218,6 +219,9 @@ class TextCompareSetupDialog(QDialog):
         v.addWidget(self.buttons)
         for side in ("left", "right"):
             self._rows[side]["combo"].editTextChanged.connect(lambda _t: self.refresh_state())
+        # 下拉显示同步到默认模式(须在按钮创建后:联动回调会读取确定按钮可用性)
+        for side, mode in self._modes.items():
+            self._rows[side]["mode"].setCurrentIndex(self.MODES.index(mode))
         self.refresh_state()
 
     # ---- 来源切换与联动 ----

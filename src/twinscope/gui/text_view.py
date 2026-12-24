@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections.abc import Sequence
+from itertools import chain
 from typing import NamedTuple
 
 from PySide6.QtCore import QPoint, QRect, Qt, Signal
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QHBoxLayout, QW
 from ..core.diff.inline import InlineSpanCache, strip_eol
 from ..core.diff.postprocess import move_pairs
 from ..core.types import Granularity, RowMapping, TextDiffResult
+from .find_bar import first_match, make_regex
 from .folding import FoldSeg, fold_bar_label
 from .gutter import CenterGutter
 from .highlight_palette import highlight_palette
@@ -621,6 +623,21 @@ class DiffTextView(QAbstractScrollArea):
         QApplication.clipboard().setText(text)
         return text
 
+    def row_text(self, row: int) -> str:
+        """该逻辑屏行的行文本(strip 行尾;填充行/越界 → 空串)。
+
+        查找与复制共用同一取数路径,保证「所见即所查」。
+        """
+        r = self._result
+        if r is None or not (0 <= row < r.total_rows):
+            return ""
+        m = r.mapping[row]
+        ln = m.left if self._side == "left" else m.right
+        if ln is None:
+            return ""
+        source = r.left_lines if self._side == "left" else r.right_lines
+        return strip_eol(source[ln])
+
     # ---- 键盘 ----
     def keyPressEvent(self, ev) -> None:
         sb = self.verticalScrollBar()
@@ -937,6 +954,7 @@ class TextCompareView(QWidget):
         self._syncing = False
         self._hunk_pos = -1
         self._jumped = False
+        self._find_row = -1  # 查找游标(逻辑屏行);-1 = 尚未命中
         self._eol_hunks: set[int] = set()  # 纯行尾符差异 hunk(用户报告 BUG 2 提示用)
         self._fold = None  # FoldController;attach_fold 由会话注入(Task 5)
         self.left._sibling = self.right
@@ -1011,6 +1029,60 @@ class TextCompareView(QWidget):
         """行内差异选项(四期 T7):转发左右两栏(各自重建 span 缓存并重绘)。"""
         self.left.set_inline_options(granularity, show)
         self.right.set_inline_options(granularity, show)
+
+    # ---- 查找(FR-03-12 子集):按投影行域在两侧匹配,命中即跳转+行选区 ----
+    def find_text(
+        self,
+        query: str,
+        forward: bool = True,
+        is_regex: bool = False,
+        case_sensitive: bool = False,
+    ) -> tuple[str, int, int | None] | None:
+        """在两侧投影行域内循环查找;命中 → 跳转 + 整行选区。
+
+        折叠隐藏行不在投影中,天然不可命中;命中行若落在收拢段内先展开再定位。
+        返回 (侧, 逻辑屏行, 原文行号 | None);查询为空或未命中 → None。
+        """
+        if not query:
+            return None
+        re_ = make_regex(query, is_regex, case_sensitive)
+        items = self.left.visible_items()
+        total = len(items)
+        if total == 0:
+            return None
+        if self._find_row < 0:  # 首次:从当前屏首行起
+            start_idx = self.left.row_to_visible_index(self.left.first_logical_row)
+        else:  # 上次命中的逻辑行 → 可见项索引,再按方向步进一格
+            base = self.left.row_to_visible_index(self._find_row)
+            start_idx = (base + (1 if forward else -1)) % total
+        order = (chain(range(start_idx, total), range(0, start_idx)) if forward
+                 else chain(range(start_idx - 1, -1, -1),
+                            range(total - 1, start_idx - 1, -1)))
+        hit_row: int | None = None
+        hit_side = "left"
+        for idx in order:
+            item = items[idx]
+            if isinstance(item, tuple):
+                continue  # 折叠条项不是文本行
+            row = item
+            if first_match(self.left.row_text(row), re_) is not None:
+                hit_row, hit_side = row, "left"
+                break
+            if first_match(self.right.row_text(row), re_) is not None:
+                hit_row, hit_side = row, "right"
+                break
+        if hit_row is None:
+            return None
+        self._find_row = hit_row
+        self._ensure_row_visible(hit_row)
+        self._scroll_both(hit_row)
+        (self.left if hit_side == "left" else self.right).select_rows(hit_row, hit_row)
+        res = self.left.result
+        ln: int | None = None
+        if res is not None and 0 <= hit_row < res.total_rows:
+            m = res.mapping[hit_row]
+            ln = m.left if hit_side == "left" else m.right
+        return hit_side, hit_row, ln
 
     # ---- 折叠(Task 5):会话注入控制器,两栏可见项投影统一来自它 ----
     def attach_fold(self, controller) -> None:

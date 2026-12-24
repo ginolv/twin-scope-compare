@@ -12,6 +12,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QStackedWidget,
     QTabWidget,
+    QVBoxLayout,
+    QWidget,
 )
 
 from ..app.image_loader import load_image_array
@@ -28,6 +30,7 @@ from ..core.scan.scanner import FolderScanner
 from ..core.table import TableDiffResult, align_tables, parse_table
 from ..core.types import CompareMode, CompareOptions, DiffOptions
 from .app_icon import build_icon
+from .find_bar import FindBar
 from .home import HomeWidget
 from .icons import action_icon, card_icon
 from .image_view import ImageSessionView
@@ -137,8 +140,22 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.stack.addWidget(self.home)
         self.stack.addWidget(self.tabs)
-        self.setCentralWidget(self.stack)
+        # 查找/替换栏(FR-03-12 子集):底部非模态,默认隐藏,按当前会话路由
+        self.find_bar = FindBar()
+        self.find_bar.nextRequested.connect(lambda: self._find_step(True))
+        self.find_bar.prevRequested.connect(lambda: self._find_step(False))
+        self.find_bar.replaceRequested.connect(lambda: self._find_replace(False))
+        self.find_bar.replaceAllRequested.connect(lambda: self._find_replace(True))
+        self.find_bar.closeRequested.connect(self.find_bar.hide)
+        central = QWidget()
+        lay = QVBoxLayout(central)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self.stack)
+        lay.addWidget(self.find_bar)
+        self.setCentralWidget(central)
         self.stack.currentChanged.connect(lambda _i: self._update_action_context())
+        self.find_bar.hide()
 
         self.home.cardClicked.connect(self._on_card)
         self.home.homeDropped.connect(self._on_home_drop)
@@ -206,6 +223,8 @@ class MainWindow(QMainWindow):
         return f"{base} {n}"
 
     def _update_action_context(self) -> None:
+        # 换会话即收栏:查找游标绑定上一会话,跨会话沿用会误命中
+        self.find_bar.hide()
         cur = self._current_session()
         self.act_compare.setEnabled(cur is not None)
         self.act_prev_diff.setEnabled(bool(cur and cur.can_diff_nav))
@@ -1389,6 +1408,82 @@ class MainWindow(QMainWindow):
         # (ShortcutOverride),焦点在编辑器外时快捷键生效;工具栏按钮为主入口
         QShortcut(QKeySequence("Ctrl+Right"), self, lambda: self._copy_to_other_side("left"))
         QShortcut(QKeySequence("Ctrl+Left"), self, lambda: self._copy_to_other_side("right"))
+        # 查找/替换(FR-03-12 子集):Ctrl+F 查找、Ctrl+H 替换(仅编辑器路由)、F3 循环
+        QShortcut(QKeySequence("Ctrl+F"), self, lambda: self._find_open(False))
+        QShortcut(QKeySequence("Ctrl+H"), self, lambda: self._find_open(True))
+        QShortcut(QKeySequence("F3"), self, lambda: self._find_step(True))
+        QShortcut(QKeySequence("Shift+F3"), self, lambda: self._find_step(False))
+
+    # ---- 查找/替换(FR-03-12 子集,五期追加 §8.3) ----
+    def _find_open(self, replace: bool) -> None:
+        """Ctrl+F / Ctrl+H:按当前会话路由开栏;替换仅编辑器路由(富视图只读)。"""
+        cur = self._current_session()
+        rich = isinstance(cur, TextCompareSession) and cur.text_view is not None
+        editor = isinstance(cur, TextCompareSession) and cur.editor_view is not None
+        if not (rich or editor):
+            return  # hex 会话由其视图内 Ctrl+F 处理;其余类型无查找语义
+        if replace and not editor:
+            return
+        self.find_bar.set_replace_mode(replace)
+        self.find_bar.show()
+        self.find_bar.focus_input()
+
+    def _find_step(self, forward: bool) -> None:
+        """栏内条件查下一个/上一个;栏收起则忽略(F3 同时服务 hex 视图内查找)。"""
+        if self.find_bar.isHidden():
+            return
+        cur = self._current_session()
+        if not isinstance(cur, TextCompareSession):
+            return
+        query = self.find_bar.query
+        if not query:
+            self.statusBar().showMessage("查找内容为空")
+            return
+        is_regex = self.find_bar.is_regex
+        case = self.find_bar.case_sensitive
+        if cur.text_view is not None:
+            hit = cur.text_view.find_text(query, forward, is_regex, case)
+            if hit is None:
+                self.statusBar().showMessage("未找到")
+                return
+            side, _row, ln = hit
+            at = str(ln + 1) if ln is not None else "-"
+            self.statusBar().showMessage(f"{'左' if side == 'left' else '右'}侧行 {at}")
+        elif cur.editor_view is not None:
+            hit = cur.editor_view.find_in_focus(query, forward, is_regex, case)
+            if hit is None:
+                self.statusBar().showMessage("未找到")
+                return
+            side, line = hit
+            self.statusBar().showMessage(f"{'左' if side == 'left' else '右'}侧行 {line + 1}")
+
+    def _find_replace(self, all_: bool) -> None:
+        """替换下一个/全部:仅编辑器路由(富视图只读,无可写文档)。"""
+        cur = self._current_session()
+        ev = getattr(cur, "editor_view", None) if cur is not None else None
+        if not isinstance(cur, TextCompareSession) or ev is None:
+            return
+        is_regex = self.find_bar.is_regex
+        case = self.find_bar.case_sensitive
+        if all_:
+            side, n = ev.replace_all_in_focus(
+                self.find_bar.query, self.find_bar.replacement, is_regex, case
+            )
+            self.statusBar().showMessage(
+                f"{'左' if side == 'left' else '右'}侧替换 {n} 处"
+                if n else "未找到可替换项"
+            )
+            return
+        hit = ev.replace_in_focus(
+            self.find_bar.query, self.find_bar.replacement, is_regex, case
+        )
+        if hit is None:
+            self.statusBar().showMessage("未找到可替换项")
+            return
+        side, line = hit
+        self.statusBar().showMessage(
+            f"{'左' if side == 'left' else '右'}侧行 {line + 1} 已替换"
+        )
 
     def _show_error(self, title: str, msg: str) -> None:
         QMessageBox.critical(self, title, msg)

@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 from ..app.loader import load_text_side
 from ..app.scratch import cleanup_scratch
 from ..core.types import CompareOptions, DiffOptions
+from .address_bar import AddressBar, source_label
 from .folder_view import FolderView
 from .folding import FoldController, build_fold_segments
 from .text_view import TextCompareView
@@ -116,13 +117,17 @@ class FolderSession(SessionView):
     def __init__(self, colors: ViewColors) -> None:
         super().__init__(SessionKind.FOLDER, "文件夹比较")
         self.folder_view = FolderView(self, colors=colors)
+        # 顶部地址条(五期追加 §8.2):左右根地址,换根后刷新
+        self.address_bar = AddressBar(2)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.address_bar)
         lay.addWidget(self.folder_view)
         self._filter_state = (True, True, True, True)
-        # 重扫参数(Task 2 主窗口填充)
-        self.left_root = ""
-        self.right_root = ""
+        # 重扫参数(Task 2 主窗口填充);私有属性直写,避免 setter 在另一侧尚未
+        # 初始化时刷新地址条
+        self._left_root = ""
+        self._right_root = ""
         # 创建时(首扫)钉住的比较选项(_start_folder_scan 填充);F5 重扫沿用,
         # 不随选项对话框默认值漂移(同 TextCompareSession.opt/TripleSession.opt 语义)
         self.opt: CompareOptions | None = None
@@ -139,6 +144,28 @@ class FolderSession(SessionView):
         self.folder_view.open_text_compare.connect(self.openTextCompare)
         self.folder_view.open_image_compare.connect(self.openImageCompare)  # 四期 T7
         self.folder_view.status_hint.connect(self.statusMessage)  # 下钻提示转状态栏
+
+    @property
+    def left_root(self) -> str:
+        return self._left_root
+
+    @left_root.setter
+    def left_root(self, value: str) -> None:
+        self._left_root = value
+        self._refresh_addresses()
+
+    @property
+    def right_root(self) -> str:
+        return self._right_root
+
+    @right_root.setter
+    def right_root(self, value: str) -> None:
+        self._right_root = value
+        self._refresh_addresses()
+
+    def _refresh_addresses(self) -> None:
+        """地址条刷新:两侧根目录原文(左→右)。"""
+        self.address_bar.set_addresses((self._left_root, self._right_root))
 
     @property
     def filter_state(self) -> tuple[bool, bool, bool, bool]:
@@ -283,6 +310,14 @@ class TextCompareSession(SessionView):
         # 行内差异选项(四期 T7):粒度/显示开关缓存(路由重建重放);Tab 空格同理
         self._inline_opts = ("word", True)
         self._tab_spaces = False
+        # 顶部地址条(五期追加 §8.2):file 侧显示真实路径,其余占位文案;换源后刷新
+        self.address_bar = AddressBar(2)
+        lay = self.layout()
+        if lay is None:
+            lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.address_bar)
+        self._refresh_addresses()
         self.setAcceptDrops(True)
         self._build_view()
 
@@ -453,6 +488,16 @@ class TextCompareSession(SessionView):
             self.l_src = src
         else:
             self.r_src = src
+        self._refresh_addresses()
+
+    def _refresh_addresses(self) -> None:
+        """地址条刷新:两侧被比较对象(file=真实路径,粘贴板/空白=占位文案)。"""
+        self.address_bar.set_addresses(
+            (
+                source_label(self.l_src.kind, self.l_src.value),
+                source_label(self.r_src.kind, self.r_src.value),
+            )
+        )
 
     def _payload(self, side: str) -> tuple[bool, str]:
         """编辑器视图载荷 (editable, initial_text):file 侧 (False, 内容);clipboard/blank (True, 快照|"")。"""
