@@ -20,10 +20,15 @@ CARDS = (("folder", "文件夹比较", "递归比较两个目录\n双击文件�
          ("triple", "三方文件比较", "三栏同步只读对比\na(左栏)为基准配对差异"),
          ("image", "图片比较", "PNG/JPEG/BMP/GIF/WebP/TIFF\n容差重算与差异统计"))
 
+# 最近会话 kind → 卡片图标 key(text_compare 建卡名 compare)
+_KIND_ICON = {"folder": "folder", "text": "text", "text_compare": "compare",
+              "image": "image", "hex": "hex", "table": "table", "triple": "triple"}
+
 
 class HomeWidget(QWidget):
     cardClicked = Signal(str)
     homeDropped = Signal(tuple)  # 拖放决策(classify_drop 的结果),主窗口解释执行
+    recentClicked = Signal(dict)  # 五期:重开最近对比会话(整条记录交主窗分派)
 
     def __init__(self) -> None:
         super().__init__()
@@ -58,8 +63,37 @@ class HomeWidget(QWidget):
             setattr(self, f"btn_{key}_card", b)
             grid.addWidget(b, i // 4, i % 4)
         lay.addLayout(grid)
+        # 五期:最近对比会话面板(空历史整块隐藏;按钮由 set_recent_sessions 重建)
+        self.recent_header = QLabel("最近对比")
+        self.recent_header.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.recent_list = QVBoxLayout()
+        self.recent_list.setAlignment(Qt.AlignmentFlag.AlignTop)
+        lay.addSpacing(12)
+        lay.addWidget(self.recent_header)
+        lay.addLayout(self.recent_list)
+        self._recent_btns: list[QPushButton] = []
+        self.recent_header.hide()  # 构造期无数据 → 隐藏
         self._title_font_size = 20
         self.refresh_icons()  # 构造期即配图标(主窗按主题再刷新重建)
+
+    def set_recent_sessions(self, recs: list[dict]) -> None:
+        """重建最近会话按钮(最新在前;空列表隐藏整块)。"""
+        from .main_window import session_label  # 延迟导入防环(home←main_window)
+
+        for b in self._recent_btns:
+            b.deleteLater()
+        self._recent_btns = []
+        self.recent_header.setVisible(bool(recs))
+        for rec in recs:
+            b = QPushButton(session_label(rec))
+            b.setFlat(True)
+            b.setIcon(card_icon(_KIND_ICON.get(str(rec.get("kind", "")), "text")))
+            paths = [str(rec.get(k, "")) for k in ("l", "r", "a", "b", "c") if rec.get(k)]
+            b.setToolTip("\n".join(paths))
+            b.setStyleSheet("text-align:left;")
+            b.clicked.connect(lambda _=False, r=rec: self.recentClicked.emit(r))
+            self._recent_btns.append(b)
+            self.recent_list.addWidget(b)
 
     def refresh_icons(self) -> None:
         """卡片程序化图标(用户报告:卡片未添加图标支持);随主题由主窗刷新重建。"""
@@ -69,6 +103,11 @@ class HomeWidget(QWidget):
 
     def set_font(self, family: str, size: int) -> None:
         for b in self._cards.values():
+            f = b.font()
+            f.setFamily(family)
+            f.setPointSize(max(9, size))
+            b.setFont(f)
+        for b in self._recent_btns:  # 五期:最近会话按钮随字体广播
             f = b.font()
             f.setFamily(family)
             f.setPointSize(max(9, size))

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.metadata
+import json
 import os
 import re
 import sys
@@ -101,6 +102,46 @@ def push_recent(kind: str, path: str) -> None:
     _settings().setValue(f"recents/{kind}", items[:10])
 
 
+# 最近对比会话(五期):recents/sessions 存 JSON 记录串列表(最新在前,复用 push_recent
+# 去重/上限 10;会话级参数仅收可重开面 —— 路径两侧,blank/clipboard 来源不入列)
+KIND_LABELS = {
+    "folder": "文件夹",
+    "text": "文件",
+    "text_compare": "文本",
+    "image": "图片",
+    "hex": "十六进制",
+    "table": "表格",
+    "triple": "三方",
+}
+
+
+def load_recent_sessions() -> list[dict]:
+    out: list[dict] = []
+    for s in load_recents("sessions"):
+        try:
+            rec = json.loads(s)
+        except ValueError:
+            continue  # 手改/脏数据条目跳过,不影响其余
+        if isinstance(rec, dict) and rec.get("kind"):
+            out.append(rec)
+    return out
+
+
+def push_recent_session(rec: dict) -> None:
+    push_recent("sessions", json.dumps(rec, ensure_ascii=False, sort_keys=True))
+
+
+def session_label(rec: dict) -> str:
+    kind = str(rec.get("kind", ""))
+    if kind == "triple":
+        paths = [str(rec.get(k, "")) for k in ("a", "b", "c")]
+    else:
+        paths = [str(rec.get(k, "")) for k in ("l", "r")]
+    names = [os.path.basename(p) or p or "?" for p in paths]
+    sep = " / " if kind == "triple" else " ⇄ "
+    return f"{KIND_LABELS.get(kind, kind or '?')}:{sep.join(names)}"
+
+
 _TOOLBAR_STYLE_FLAG = {
     "icon": Qt.ToolButtonStyle.ToolButtonIconOnly,
     "icon_text": Qt.ToolButtonStyle.ToolButtonTextBesideIcon,
@@ -171,6 +212,8 @@ class MainWindow(QMainWindow):
 
         self.home.cardClicked.connect(self._on_card)
         self.home.homeDropped.connect(self._on_home_drop)
+        self.home.recentClicked.connect(self._reopen_session)
+        self.home.set_recent_sessions(load_recent_sessions())  # 五期:最近对比会话
         self._build_menus()
         self._build_toolbar()
         self.statusBar().showMessage("就绪")
@@ -209,6 +252,7 @@ class MainWindow(QMainWindow):
             self._sessions.remove(w)
         self.tabs.removeTab(index)
         if not self._sessions:
+            self.home.set_recent_sessions(load_recent_sessions())  # 回首页刷新最近会话
             self.stack.setCurrentWidget(self.home)
         self._update_action_context()
         return True
@@ -618,6 +662,11 @@ class MainWindow(QMainWindow):
         act_ni.setIcon(card_icon("image"))
         act_ni.triggered.connect(lambda: self._on_card("image"))
         m_new.addAction(act_ni)
+        m_file.addSeparator()
+        # 五期:最近对比会话(展开时动态重建;tooltip 全路径,menu.setToolTipsVisible)
+        self.m_recent = m_file.addMenu("最近对比")
+        self.m_recent.setToolTipsVisible(True)
+        self.m_recent.aboutToShow.connect(self._refresh_recent_menu)
         m_file.addSeparator()
         act_quit = QAction("退出", self)
         act_quit.setShortcut("Ctrl+Q")
@@ -1177,6 +1226,52 @@ class MainWindow(QMainWindow):
             exclude_dir_globs=tuple(str(o.get("folder/exclude_dir_globs", "")).split()),
         )
 
+    # ---- 最近对比会话(五期):文件菜单子菜单 + 首页列表,点击重开 ----
+    def _refresh_recent_menu(self) -> None:
+        m = self.m_recent
+        m.clear()
+        recs = load_recent_sessions()
+        if not recs:
+            act = m.addAction("(暂无最近对比会话)")
+            act.setEnabled(False)
+            return
+        for rec in recs:
+            act = m.addAction(session_label(rec))
+            paths = [str(rec.get(k, "")) for k in ("l", "r", "a", "b", "c") if rec.get(k)]
+            act.setToolTip("\n".join(paths))
+            act.triggered.connect(lambda _=False, r=rec: self._reopen_session(r))
+        m.addSeparator()
+        act_clear = m.addAction("清除最近会话")
+        act_clear.triggered.connect(self._clear_recent_sessions)
+
+    def _clear_recent_sessions(self) -> None:
+        _settings().setValue("recents/sessions", [])
+        self.home.set_recent_sessions([])
+        self.statusBar().showMessage("已清除最近会话")
+
+    def _reopen_session(self, rec: dict) -> None:
+        """重开最近对比会话:按 kind 分派既有创建入口(存在性校验/大文件确认沿用);
+        路径已失效时由创建入口状态栏提示,不建会话。"""
+        kind = str(rec.get("kind", ""))
+        p = {k: v for k, v in rec.items() if k != "kind"}
+        if kind == "folder":
+            self._create_folder_session(str(p.get("l", "")), str(p.get("r", "")))
+        elif kind in ("text", "text_compare"):
+            self._create_text_session(
+                SideSource.file(str(p.get("l", ""))),
+                SideSource.file(str(p.get("r", ""))),
+                kind=SessionKind(kind),
+            )
+        elif kind == "image":
+            self._create_image_session(str(p.get("l", "")), str(p.get("r", "")))
+        elif kind == "hex":
+            self._create_hex_session({"l": str(p.get("l", "")), "r": str(p.get("r", ""))})
+        elif kind == "table":
+            self._create_table_session(p)
+        elif kind == "triple":
+            self._create_triple_session(
+                str(p.get("a", "")), str(p.get("b", "")), str(p.get("c", "")))
+
     def _create_folder_session(self, lp: str, rp: str) -> None:
         lp, rp = lp.strip(), rp.strip()
         if not os.path.isdir(lp):
@@ -1185,6 +1280,7 @@ class MainWindow(QMainWindow):
         if not os.path.isdir(rp):
             self.statusBar().showMessage(f"右侧目录不存在:{rp}")
             return
+        push_recent_session({"kind": "folder", "l": lp, "r": rp})  # 五期:最近会话
         session = FolderSession(self._colors, rules=self._folder_rules(load_options()))
         session.left_root, session.right_root = lp, rp
         session.folder_view.set_show_ignored(
@@ -1280,6 +1376,9 @@ class MainWindow(QMainWindow):
         self._add_session(session)
         self._apply_display_options(session)  # Task 6:创建即按持久化选项套用
         self._apply_inline_options(session)  # 四期 T7:行内粒度/开关 + Tab 空格
+        # 五期:最近会话只收两侧真实文件(blank/scratch、clipboard 不可重开)
+        if l_src.kind == "file" and r_src.kind == "file":
+            push_recent_session({"kind": kind.value, "l": l_src.value, "r": r_src.value})
         if is_rich_route(l_src, r_src):
             session.rerunRequested.emit()  # 富视图:worker 重比
         # 编辑器路由:视图已按载荷预填并实时 diff,无需 worker
@@ -1340,6 +1439,7 @@ class MainWindow(QMainWindow):
         )
         if opt is None:
             return
+        push_recent_session({"kind": "triple", "a": a, "b": b, "c": c})  # 五期:最近会话
         session = TripleSession(
             self._colors, (a, b, c),
             title=self._title_for(SessionKind.TRIPLE, "三方文件比较"),
@@ -1397,6 +1497,10 @@ class MainWindow(QMainWindow):
                 return
         if not self._table_big_file_confirm(lp, rp):
             return
+        push_recent_session({"kind": "table", "l": lp, "r": rp,
+                             "delimiter": str(params.get("delimiter", ",")),
+                             "mode": str(params.get("mode", "row")),
+                             "key_col": int(params.get("key_col", 0))})  # 五期:最近会话
         params = dict(params)
         params["title"] = self._title_for(SessionKind.TABLE, "表格比较")
         session = TableSession(self._colors, params)
@@ -1468,6 +1572,7 @@ class MainWindow(QMainWindow):
                 return
         if not self._hex_big_file_confirm(lp, rp):
             return
+        push_recent_session({"kind": "hex", "l": lp, "r": rp})  # 五期:最近会话
         params = dict(params)
         params["title"] = self._title_for(SessionKind.HEX, "十六进制比较")
         session = HexSession(self._colors, params)
@@ -1618,6 +1723,7 @@ class MainWindow(QMainWindow):
             if not os.path.isfile(p):
                 self.statusBar().showMessage(f"文件不存在:{p}")
                 return
+        push_recent_session({"kind": "image", "l": lp, "r": rp})  # 五期:最近会话
         session = ImageSessionView(self._colors)
         session.title = self._title_for(SessionKind.IMAGE, "图片比较")
         session.params = (lp, rp)
