@@ -6,6 +6,7 @@ Pygments 数据),生成的产物不依赖构建机的 Python 环境,切换工作
 用法(任意目录均可执行,路径一律相对本文件定位):
     python packaging/build_exe.py                    目录模式,产出 dist/Twinscope/(默认)
     python packaging/build_exe.py onefile            单文件,产出 dist/Twinscope-onefile
+    python packaging/build_exe.py debug              调试版(onedir + 控制台),产出 dist/Twinscope-debug/
     python packaging/build_exe.py onefile --clean    先清 build/ 与 dist/
     python packaging/build_exe.py --install /usr/local/bin   构建后部署到该目录
 
@@ -33,7 +34,7 @@ sys.path.insert(0, str(ROOT / "src"))
 ENTRY = ROOT / "packaging" / "launch.py"
 ICON = ROOT / "assets" / "twinscope.ico"
 
-NAMES = {"onedir": "Twinscope", "onefile": "Twinscope-onefile"}
+NAMES = {"onedir": "Twinscope", "onefile": "Twinscope-onefile", "debug": "Twinscope-debug"}
 
 # src 布局 + `pip install -e .`:PyInstaller 不追踪 editable 安装,必须显式给
 # --paths src 并收集包本身,否则产物报 ModuleNotFoundError: twinscope
@@ -74,7 +75,9 @@ def build(mode: str, clean: bool) -> int:
     if not ENTRY.is_file() or not ICON.is_file():
         print(f"缺少入口或图标:{ENTRY} / {ICON}", file=sys.stderr)
         return 1
-    cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed"]
+    cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean"]
+    if mode != "debug":
+        cmd.append("--windowed")
     if clean:
         for sub in ("build", "dist"):
             shutil.rmtree(ROOT / sub, ignore_errors=True)
@@ -122,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
         nargs="?",
         default="onedir",
         choices=sorted(NAMES),
-        help="onedir=目录模式(启动快,部署需含同级 _internal/);onefile=单文件",
+        help="onedir=目录模式(启动快,部署需含同级 _internal/);onefile=单文件;debug=调试版(onedir + 保留控制台,便于查看 stdout/报错)",
     )
     parser.add_argument("--clean", action="store_true", help="构建前删除 build/ 与 dist/")
     parser.add_argument(

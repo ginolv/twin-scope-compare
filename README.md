@@ -103,6 +103,8 @@ python packaging/build_exe.py onedir --install /usr/lib/twinscope --link /usr/sb
 
 脚本会显式收集 `PySide6`/`PySide6-Essentials`(含 Qt 插件与翻译)、`numpy`、`charset-normalizer`、`Pygments` 数据,并带上 `libpython*.so`。
 
+仓库根的 `Makefile` 提供等价快捷方式:`make release`(onedir 正式版)、`make debug`(调试版,保留控制台便于查看报错)、`make test`(offscreen 跑全部测试)、`make clean`(清构建产物与缓存)、`make help`。
+
 **部署注意(常见报错):** 目录模式的产物只在可执行文件所在目录查找 `_internal/` 与 `libpython`——只把 `Twinscope` 拷到 `/usr/sbin` 会报
 `Failed to load Python shared library '/usr/sbin/_internal/libpython3.14.so.1.0'`。
 必须整目录部署(`exe` 与 `_internal/` 同级),单文件模式则拷一个文件即可;需要 `twinscope` 出现在 PATH 时用符号链接指回真实产物。
