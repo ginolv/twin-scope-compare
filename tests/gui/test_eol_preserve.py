@@ -9,9 +9,9 @@
 - blank 侧另存为:用户键入内容无原始 EOL 可循 → 缓冲原样落盘(newline="")。
 """
 
-from twinscope.gui import main_window as mw
-from twinscope.gui.session import SessionKind, SideSource, TextCompareSession
-from twinscope.gui.theme import view_colors
+from nixmerge.gui import main_window as mw
+from nixmerge.gui.session import SessionKind, SideSource, TextCompareSession
+from nixmerge.gui.theme import view_colors
 from tests.gui.helpers import make_mw
 
 
@@ -27,7 +27,7 @@ def _crlf_session(tmp_path, **kw):
 
 
 def test_dominant_eol_matrix():
-    from twinscope.gui.session import dominant_eol
+    from nixmerge.gui.session import dominant_eol
 
     assert dominant_eol("a\r\nb\r\n") == "\r\n"  # 纯 CRLF
     assert dominant_eol("a\nb\n") == "\n"  # 纯 LF
@@ -133,8 +133,8 @@ def test_blank_side_save_as_writes_buffer_verbatim(qapp, tmp_path, monkeypatch):
 
 
 def test_text_task_returns_eols(qapp, tmp_path):
-    from twinscope.core.rules.ruleset import BUILT_IN
-    from twinscope.core.types import DiffOptions
+    from nixmerge.core.rules.ruleset import BUILT_IN
+    from nixmerge.core.types import DiffOptions
 
     a = tmp_path / "a.txt"
     a.write_bytes(b"a\r\nb\r\n")
@@ -149,8 +149,8 @@ def test_text_task_returns_eols(qapp, tmp_path):
 
 
 def test_text_done_fills_eols(qapp, tmp_path, monkeypatch):
-    from twinscope.core.diff.engine import compare
-    from twinscope.core.rules.ruleset import BUILT_IN
+    from nixmerge.core.diff.engine import compare
+    from nixmerge.core.rules.ruleset import BUILT_IN
 
     w = make_mw(qapp, monkeypatch)
     s = _crlf_session(tmp_path)

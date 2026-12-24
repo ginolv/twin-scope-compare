@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from PySide6.QtTest import QTest
 
-from twinscope.gui.session import SideSource, TextCompareSession
-from twinscope.gui.theme import view_colors
+from nixmerge.gui.session import SideSource, TextCompareSession
+from nixmerge.gui.theme import view_colors
 from tests.gui.helpers import make_mw
 
 

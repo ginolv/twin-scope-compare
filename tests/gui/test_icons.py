@@ -1,9 +1,9 @@
 """程序化图标(用户报告:工具栏/卡片未添加图标支持):绘制非空/动作接线/主题刷新。"""
 from PySide6.QtGui import QIcon
 
-from twinscope.gui import icons
-from twinscope.gui.home import HomeWidget
-from twinscope.gui.session import SessionKind, SideSource
+from nixmerge.gui import icons
+from nixmerge.gui.home import HomeWidget
+from nixmerge.gui.session import SessionKind, SideSource
 from tests.gui.helpers import make_mw, two_files
 
 

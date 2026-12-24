@@ -135,7 +135,7 @@ def set_color_override(role: str, value: str | None) -> None:
     """写/清单角色覆盖色(四期 T5 写侧;读侧即 color_override + view_colors 应用)。
 
     与 color_override 同经 ``mw._settings`` 统一漏斗(懒导入防环导入,测试隔离与
-    TWINSCOPE_SETTINGS_DIR 改道免费获得);``None``/空白 = 删键 = 恢复主题默认。
+    NIXMERGE_SETTINGS_DIR 改道免费获得);``None``/空白 = 删键 = 恢复主题默认。
     **格式校验归调用方**(取色对话框 QColorDialog + 十六进制输入 QColor.isValid),
     本函数不校验色值——与读侧「不校验」对称,垃圾值仍不入盘是写侧职责。
     """

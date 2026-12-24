@@ -1,8 +1,8 @@
-from twinscope.core.diff.engine import compare
-from twinscope.core.rules.ruleset import BUILT_IN
-from twinscope.gui.gutter import CenterGutter
-from twinscope.gui.theme import view_colors
-from twinscope.gui.text_view import DiffTextView, TextCompareView
+from nixmerge.core.diff.engine import compare
+from nixmerge.core.rules.ruleset import BUILT_IN
+from nixmerge.gui.gutter import CenterGutter
+from nixmerge.gui.theme import view_colors
+from nixmerge.gui.text_view import DiffTextView, TextCompareView
 
 
 def _two_hunk_result():

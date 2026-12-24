@@ -1,7 +1,7 @@
 """Task 10B 启动参数解析纯函数矩阵(规格 2026-12-05-phase1c §2;文件系统谓词注入,零 Qt)。"""
 from dataclasses import is_dataclass
 
-from twinscope.app.launch_args import LaunchError, LaunchRequest, parse_launch_args
+from nixmerge.app.launch_args import LaunchError, LaunchRequest, parse_launch_args
 
 
 def _fs(files=(), dirs=()):

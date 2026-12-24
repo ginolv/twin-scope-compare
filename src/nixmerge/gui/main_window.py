@@ -71,14 +71,14 @@ from .setup_dialogs import (
 from .sync_dialog import SYNC_MENU_ITEMS, SyncDialog
 from .theme import THEMES, apply_theme, view_colors
 
-ORG = "TwinScope"
-APP = "TwinScopePy"
+ORG = "NixMerge"
+APP = "NixMergePy"
 
 
 def _settings() -> QSettings:
-    """统一设置漏斗。设 TWINSCOPE_SETTINGS_DIR=<dir> 时改道 <dir>/settings.ini(IniFormat),
+    """统一设置漏斗。设 NIXMERGE_SETTINGS_DIR=<dir> 时改道 <dir>/settings.ini(IniFormat),
     供独立验收冒烟(不走 pytest)隔离真实用户配置;缺省为用户原生作用域(Windows 注册表)。"""
-    d = os.environ.get("TWINSCOPE_SETTINGS_DIR")
+    d = os.environ.get("NIXMERGE_SETTINGS_DIR")
     if d:
         os.makedirs(d, exist_ok=True)
         return QSettings(os.path.join(d, "settings.ini"), QSettings.Format.IniFormat)
@@ -169,7 +169,7 @@ def load_options() -> dict:
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("TwinScope 双镜比对(Python 版)")
+        self.setWindowTitle("NixMerge 双镜比对(Python 版)")
         self.setWindowIcon(build_icon())
         self.resize(1100, 720)
         self._theme = str(_settings().value("theme", "system") or "system")
@@ -498,9 +498,9 @@ class MainWindow(QMainWindow):
         ShortcutSheetDialog(self._collect_shortcuts(), self).exec()
 
     def _open_config_dir(self) -> None:
-        """打开配置目录:TWINSCOPE_SETTINGS_DIR 优先;原生作用域无 ini 文件
+        """打开配置目录:NIXMERGE_SETTINGS_DIR 优先;原生作用域无 ini 文件
         (Windows 注册表)→ 状态栏降级提示,不阻塞。"""
-        d = os.environ.get("TWINSCOPE_SETTINGS_DIR")
+        d = os.environ.get("NIXMERGE_SETTINGS_DIR")
         if d:
             os.makedirs(d, exist_ok=True)
             QDesktopServices.openUrl(QUrl.fromLocalFile(d))
@@ -511,7 +511,7 @@ class MainWindow(QMainWindow):
         else:
             self.statusBar().showMessage(
                 "当前平台配置存于注册表等原生作用域,无目录可开"
-                "(可设环境变量 TWINSCOPE_SETTINGS_DIR 使用 ini 目录)")
+                "(可设环境变量 NIXMERGE_SETTINGS_DIR 使用 ini 目录)")
 
     def _open_scratch_dir(self) -> None:
         """打开临时文件目录:scratch 根不存在(尚无空白侧会话)→ 系统临时目录。"""
@@ -521,10 +521,10 @@ class MainWindow(QMainWindow):
 
     def _about(self) -> None:
         try:
-            ver = importlib.metadata.version("twinscope")
+            ver = importlib.metadata.version("nixmerge")
         except importlib.metadata.PackageNotFoundError:
             ver = "0.1.0"
-        QMessageBox.about(self, "关于 TwinScope", f"TwinScope 双镜比对(Python 版)\n版本 {ver}")
+        QMessageBox.about(self, "关于 NixMerge", f"NixMerge 双镜比对(Python 版)\n版本 {ver}")
 
     # ---- 新建会话入口(10A 收敛:三卡 = 文件夹比较/文件比较/文本比较) ----
     def _on_card(self, key: str) -> None:
@@ -601,14 +601,14 @@ class MainWindow(QMainWindow):
         (文案保留在解析层仅供回退,主路径已死)。
         """
         if isinstance(req, LaunchError):  # 错误文案由解析层单源携带
-            QMessageBox.critical(None, "TwinScope", req.message)
+            QMessageBox.critical(None, "NixMerge", req.message)
             return
         kind, paths = req.kind, req.paths
         if kind == "three_files":  # 三方文件比较:a=左基准 / b=中 / c=右
             self._create_triple_session(paths[0], paths[1], paths[2])
             return
         if req.message:  # 剩余暂缓 kind(three_dirs)→ critical 后回首页
-            QMessageBox.critical(None, "TwinScope", req.message)
+            QMessageBox.critical(None, "NixMerge", req.message)
             return
         if kind == "one_file":  # 文本比较:(file, blank)——file 侧只读预填,blank 侧可实时输入
             self._create_text_session(

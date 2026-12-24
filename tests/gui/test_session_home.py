@@ -1,12 +1,12 @@
-from twinscope.gui.home import HomeWidget
-from twinscope.gui.session import (
+from nixmerge.gui.home import HomeWidget
+from nixmerge.gui.session import (
     FolderSession,
     SessionKind,
     SessionView,
     SideSource,
     TextCompareSession,
 )
-from twinscope.gui.theme import view_colors
+from nixmerge.gui.theme import view_colors
 
 
 def test_session_view_defaults(qapp):

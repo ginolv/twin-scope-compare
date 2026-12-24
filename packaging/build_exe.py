@@ -1,12 +1,12 @@
-"""一键生成 Twinscope 可执行程序(PyInstaller),并可直接部署到系统目录。
+"""一键生成 NixMerge 可执行程序(PyInstaller),并可直接部署到系统目录。
 
 依赖全部随包收集(PySide6/PySide6-Essentials 插件与翻译、numpy、charset-normalizer、
 Pygments 数据),生成的产物不依赖构建机的 Python 环境,切换工作目录后也能直接运行。
 
 用法(任意目录均可执行,路径一律相对本文件定位):
-    python packaging/build_exe.py                    目录模式,产出 dist/Twinscope/(默认)
-    python packaging/build_exe.py onefile            单文件,产出 dist/Twinscope-onefile
-    python packaging/build_exe.py debug              调试版(onedir + 控制台),产出 dist/Twinscope-debug/
+    python packaging/build_exe.py                    目录模式,产出 dist/NixMerge/(默认)
+    python packaging/build_exe.py onefile            单文件,产出 dist/NixMerge-onefile
+    python packaging/build_exe.py debug              调试版(onedir + 控制台),产出 dist/NixMerge-debug/
     python packaging/build_exe.py onefile --clean    先清 build/ 与 dist/
     python packaging/build_exe.py --install /usr/local/bin   构建后部署到该目录
 
@@ -15,8 +15,8 @@ Pygments 数据),生成的产物不依赖构建机的 Python 环境,切换工作
   - onedir 模式必须整目录部署(可执行文件 + 同级的 _internal/):PyInstaller 只在
     可执行文件所在目录里找 _internal 与 libpython,只拷 exe 会报
     "Failed to load Python shared library .../_internal/libpython3.14.so.1.0"。
-  - 想让 `twinscope` 出现在 PATH(如 /usr/sbin),对 onedir 用符号链接:
-      python packaging/build_exe.py onedir --install /usr/lib/twinscope --link /usr/sbin/twinscope
+  - 想让 `nixmerge` 出现在 PATH(如 /usr/sbin),对 onedir 用符号链接:
+      python packaging/build_exe.py onedir --install /usr/lib/nixmerge --link /usr/sbin/nixmerge
     链接可指向任意位置的产物,产物本身不必改。安装需要目录写权限,否则先 sudo。
 """
 from __future__ import annotations
@@ -32,13 +32,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 ENTRY = ROOT / "packaging" / "launch.py"
-ICON = ROOT / "assets" / "twinscope.ico"
+ICON = ROOT / "assets" / "nixmerge.ico"
 
-NAMES = {"onedir": "Twinscope", "onefile": "Twinscope-onefile", "debug": "Twinscope-debug"}
+NAMES = {"onedir": "NixMerge", "onefile": "NixMerge-onefile", "debug": "NixMerge-debug"}
 
 # src 布局 + `pip install -e .`:PyInstaller 不追踪 editable 安装,必须显式给
-# --paths src 并收集包本身,否则产物报 ModuleNotFoundError: twinscope
-APP_COLLECT = ["twinscope"]
+# --paths src 并收集包本身,否则产物报 ModuleNotFoundError: nixmerge
+APP_COLLECT = ["nixmerge"]
 
 # PyInstaller 钩子已覆盖的运行时依赖,此处显式声明,避免钩子版本差异导致漏收
 COLLECT_ALL = ["PySide6", "PySide6-Essentials", "numpy", "charset_normalizer"]
@@ -117,7 +117,7 @@ def deploy(mode: str, dest: Path, link: Path | None) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="生成 Twinscope 可执行程序(依赖全收集,任意工作目录可运行)",
+        description="生成 NixMerge 可执行程序(依赖全收集,任意工作目录可运行)",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(

@@ -13,8 +13,8 @@ import builtins
 from PySide6.QtGui import QShortcut, QTextCursor
 from PySide6.QtWidgets import QMessageBox
 
-from twinscope.gui.session import SessionKind, SideSource, TextCompareSession
-from twinscope.gui.theme import view_colors
+from nixmerge.gui.session import SessionKind, SideSource, TextCompareSession
+from nixmerge.gui.theme import view_colors
 from tests.gui.helpers import make_mw, stub_question as _stub_question, two_files
 
 # save_side 直接调用内建 open(不经模块属性),拦截须打在 builtins 上;
@@ -108,7 +108,7 @@ def test_copy_unmapped_line_after_nearest_mapped_neighbor(qapp, tmp_path):
 
 
 def test_copy_returns_false_when_no_mapped_rows(qapp):
-    from twinscope.gui.blank_text_view import TextEditorView
+    from nixmerge.gui.blank_text_view import TextEditorView
 
     v = TextEditorView(view_colors("light"), (True, "x\n"), (True, ""))  # 单侧全填充
     assert v.copy_to_other_side("left") == "none"
@@ -121,7 +121,7 @@ def test_copy_returns_false_when_no_mapped_rows(qapp):
 
 
 def test_copy_without_result_returns_false(qapp):
-    from twinscope.gui.blank_text_view import TextEditorView
+    from nixmerge.gui.blank_text_view import TextEditorView
 
     v = TextEditorView(view_colors("light"))  # 双空 → 构造期不重算,_last_result=None
     assert v._last_result is None
@@ -502,7 +502,7 @@ def test_close_session_save_and_continue(qapp, tmp_path, monkeypatch):
 
 def test_view_computed_dirty_and_side_baseline(qapp):
     """视图层:脏为状态计算;set_side_baseline 单侧回写;dirtyChanged 边沿触发。"""
-    from twinscope.gui.blank_text_view import TextEditorView
+    from nixmerge.gui.blank_text_view import TextEditorView
 
     v = TextEditorView(view_colors("light"), (True, "l0\n"), (True, "r0\n"))
     seen: list = []

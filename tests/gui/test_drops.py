@@ -3,16 +3,16 @@
 from PySide6.QtCore import QEvent, QMimeData, QPointF, Qt, QUrl
 from PySide6.QtGui import QDropEvent
 
-from twinscope.gui import main_window as mw
-from twinscope.gui.drops import classify_drop, side_at_x
-from twinscope.gui.home import HomeWidget
-from twinscope.gui.session import (
+from nixmerge.gui import main_window as mw
+from nixmerge.gui.drops import classify_drop, side_at_x
+from nixmerge.gui.home import HomeWidget
+from nixmerge.gui.session import (
     FolderSession,
     SessionKind,
     SideSource,
     TextCompareSession,
 )
-from twinscope.gui.theme import view_colors
+from nixmerge.gui.theme import view_colors
 from tests.gui.helpers import make_mw, stub_dialog, stub_question as _stub_question, wait_until
 
 
@@ -56,8 +56,8 @@ def test_side_at_x():
 
 
 def test_folder_session_handle_drop(qapp, tmp_path):
-    from twinscope.gui.session import FolderSession
-    from twinscope.gui.theme import view_colors
+    from nixmerge.gui.session import FolderSession
+    from nixmerge.gui.theme import view_colors
 
     lp = tmp_path / "l"
     rp = tmp_path / "r"
@@ -92,8 +92,8 @@ def test_folder_session_pending_root_and_cancel_guard(qapp, tmp_path):
 
 
 def test_text_session_handle_drop(qapp, tmp_path):
-    from twinscope.gui.session import SessionKind, SideSource, TextCompareSession
-    from twinscope.gui.theme import view_colors
+    from nixmerge.gui.session import SessionKind, SideSource, TextCompareSession
+    from nixmerge.gui.theme import view_colors
 
     old = tmp_path / "old.txt"
     new = tmp_path / "new.txt"

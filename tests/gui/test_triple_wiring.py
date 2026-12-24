@@ -1,8 +1,8 @@
 """Task 10C 三方入口接线:启动参数/新建菜单 → TRIPLE 会话;F5 三侧重读;二进制护栏。"""
 from PySide6.QtWidgets import QDialog
 
-from twinscope.gui import main_window as mw
-from twinscope.gui.session import SessionKind
+from nixmerge.gui import main_window as mw
+from nixmerge.gui.session import SessionKind
 from tests.gui.helpers import stub_dialog, wait_until
 
 

@@ -1,4 +1,4 @@
-from twinscope.core.diff.myers import LineIds, diff_ids
+from nixmerge.core.diff.myers import LineIds, diff_ids
 
 
 _POOL = LineIds()  # 共享池:跨 _ids 调用保持同一文本 → 同一 id(diff 才有意义)
@@ -65,7 +65,7 @@ def test_cutoff_returns_none():
 def test_diff_ids_cancelled_token():
     import pytest
 
-    from twinscope.core.types import CancellationToken, CancelledError
+    from nixmerge.core.types import CancellationToken, CancelledError
 
     tk = CancellationToken()
     tk.cancel()

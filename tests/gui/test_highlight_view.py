@@ -2,13 +2,13 @@
 
 from PySide6.QtGui import QColor, QTextDocument
 
-from twinscope.core.types import Hunk, RowMapping, TextDiffResult
-from twinscope.gui.blank_text_view import TextEditorView
-from twinscope.gui.editor_highlighter import EditorHighlighter
-from twinscope.gui.highlight_palette import highlight_palette
-from twinscope.gui.session import SessionKind, SideSource, TextCompareSession
-from twinscope.gui.text_view import DiffTextView
-from twinscope.gui.theme import view_colors
+from nixmerge.core.types import Hunk, RowMapping, TextDiffResult
+from nixmerge.gui.blank_text_view import TextEditorView
+from nixmerge.gui.editor_highlighter import EditorHighlighter
+from nixmerge.gui.highlight_palette import highlight_palette
+from nixmerge.gui.session import SessionKind, SideSource, TextCompareSession
+from nixmerge.gui.text_view import DiffTextView
+from nixmerge.gui.theme import view_colors
 from tests.gui.helpers import wait_until
 
 
@@ -129,13 +129,13 @@ def test_session_editor_route_per_side_languages(qapp, tmp_path):
 
 # ---- 选项开关 ----
 def test_syntax_option_defaults_on(qapp):
-    from twinscope.gui.main_window import load_options
+    from nixmerge.gui.main_window import load_options
 
     assert load_options()["appearance/syntax"] is True
 
 
 def test_syntax_checkbox_updates_preview(qapp):
-    from twinscope.gui.options_dialog import OPTION_DEFAULTS, OptionsDialog
+    from nixmerge.gui.options_dialog import OPTION_DEFAULTS, OptionsDialog
 
     calls = []
     dlg = OptionsDialog(dict(OPTION_DEFAULTS), on_preview=lambda o: calls.append(o))
@@ -146,8 +146,8 @@ def test_syntax_checkbox_updates_preview(qapp):
 
 
 def test_main_window_broadcasts_syntax_toggle(qapp, tmp_path):
-    from twinscope.gui import main_window as mw
-    from twinscope.gui.options_dialog import OPTION_DEFAULTS
+    from nixmerge.gui import main_window as mw
+    from nixmerge.gui.options_dialog import OPTION_DEFAULTS
 
     f = tmp_path / "a.py"
     f.write_text("x = 1\n", encoding="utf-8")

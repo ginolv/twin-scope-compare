@@ -8,15 +8,15 @@
   可见项 = 折叠条 1 + 段间屏行 5 + 折叠条 1 = 7(草稿 1+2+5 的三组计数均不符)。
 """
 
-from twinscope.core.diff.engine import compare
-from twinscope.core.rules.ruleset import BUILT_IN
-from twinscope.core.types import RowMapping
-from twinscope.gui.folding import FoldController, build_fold_segments, fold_bar_label
-from twinscope.gui.main_window import MainWindow
-from twinscope.gui.options_dialog import OPTION_DEFAULTS, OptionsDialog
-from twinscope.gui.session import SessionKind, SideSource, TextCompareSession
-from twinscope.gui.text_view import DiffTextView, TextCompareView
-from twinscope.gui.theme import view_colors
+from nixmerge.core.diff.engine import compare
+from nixmerge.core.rules.ruleset import BUILT_IN
+from nixmerge.core.types import RowMapping
+from nixmerge.gui.folding import FoldController, build_fold_segments, fold_bar_label
+from nixmerge.gui.main_window import MainWindow
+from nixmerge.gui.options_dialog import OPTION_DEFAULTS, OptionsDialog
+from nixmerge.gui.session import SessionKind, SideSource, TextCompareSession
+from nixmerge.gui.text_view import DiffTextView, TextCompareView
+from nixmerge.gui.theme import view_colors
 from tests.gui.helpers import wait_until
 
 OPTIONS = dict(OPTION_DEFAULTS)

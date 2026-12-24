@@ -9,11 +9,11 @@ from __future__ import annotations
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from twinscope.core.diff.engine import compare
-from twinscope.core.rules.ruleset import BUILT_IN
-from twinscope.gui import main_window as mw
-from twinscope.gui.session import SessionKind, SideSource, TextCompareSession
-from twinscope.gui.theme import view_colors
+from nixmerge.core.diff.engine import compare
+from nixmerge.core.rules.ruleset import BUILT_IN
+from nixmerge.gui import main_window as mw
+from nixmerge.gui.session import SessionKind, SideSource, TextCompareSession
+from nixmerge.gui.theme import view_colors
 from tests.gui.helpers import make_mw, two_files
 
 LEFT = "apple\nberry\ncherry\n"

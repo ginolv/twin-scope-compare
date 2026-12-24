@@ -6,7 +6,7 @@ import shutil
 import tempfile
 import uuid
 
-_BASE = "twinscope-scratch"
+_BASE = "nixmerge-scratch"
 
 
 def scratch_base() -> str:

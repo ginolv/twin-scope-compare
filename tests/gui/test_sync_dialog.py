@@ -7,8 +7,8 @@ import time
 
 from PySide6.QtWidgets import QDialog
 
-from twinscope.core.sync import NEWER, SyncAction, SyncResult
-from twinscope.core.types import (
+from nixmerge.core.sync import NEWER, SyncAction, SyncResult
+from nixmerge.core.types import (
     AlignedRow,
     CompareMode,
     CompareOptions,
@@ -17,10 +17,10 @@ from twinscope.core.types import (
     FolderStats,
     VfsEntry,
 )
-from twinscope.gui import main_window as mw
-from twinscope.gui import sync_dialog as sd
-from twinscope.gui.session import FolderSession, SessionKind, SideSource
-from twinscope.gui.theme import view_colors
+from nixmerge.gui import main_window as mw
+from nixmerge.gui import sync_dialog as sd
+from nixmerge.gui.session import FolderSession, SessionKind, SideSource
+from nixmerge.gui.theme import view_colors
 from tests.gui.helpers import make_mw, two_files, wait_until, write_tree
 
 

@@ -2,8 +2,8 @@ import time
 
 from PySide6.QtCore import QSettings, Signal
 
-from twinscope.gui import main_window as mw
-from twinscope.gui.session import SessionKind, SideSource
+from nixmerge.gui import main_window as mw
+from nixmerge.gui.session import SessionKind, SideSource
 from tests.gui.helpers import FakeWorker
 
 
@@ -32,7 +32,7 @@ def test_folder_session_creates_tab(qapp, tmp_path):
 def test_compare_card_cancel_creates_no_session(qapp, monkeypatch):
     from PySide6.QtWidgets import QDialog
 
-    from twinscope.gui.setup_dialogs import TextCompareSetupDialog
+    from nixmerge.gui.setup_dialogs import TextCompareSetupDialog
 
     monkeypatch.setattr(
         TextCompareSetupDialog, "exec", lambda self, *a, **k: QDialog.DialogCode.Rejected
@@ -147,7 +147,7 @@ def test_too_large_declined(qapp, tmp_path, monkeypatch):
     """大文件拒绝:超限确认弹窗选「否」→ 不创建会话、不启 worker。"""
     from PySide6.QtWidgets import QMessageBox
 
-    from twinscope.core.types import DiffOptions as RealDiffOptions
+    from nixmerge.core.types import DiffOptions as RealDiffOptions
 
     monkeypatch.setattr(
         QMessageBox, "question",
@@ -173,7 +173,7 @@ def test_too_large_accepted_compares(qapp, tmp_path, monkeypatch):
     """大文件接受:确认「是」→ 会话创建,以放宽上限立即重比出结果。"""
     from PySide6.QtWidgets import QMessageBox
 
-    from twinscope.core.types import DiffOptions as RealDiffOptions
+    from nixmerge.core.types import DiffOptions as RealDiffOptions
 
     monkeypatch.setattr(
         QMessageBox, "question",
@@ -204,10 +204,10 @@ def test_too_large_accepted_compares(qapp, tmp_path, monkeypatch):
 
 def test_removed_session_callbacks_ignored(qapp, tmp_path, monkeypatch):
     """session-removed 负例:会话移除后(代数未变)done/failed 回调零副作用。"""
-    from twinscope.core.diff.engine import compare
-    from twinscope.core.rules.ruleset import BUILT_IN
-    from twinscope.core.scan.scanner import FolderScanner
-    from twinscope.core.types import CompareMode, CompareOptions
+    from nixmerge.core.diff.engine import compare
+    from nixmerge.core.rules.ruleset import BUILT_IN
+    from nixmerge.core.scan.scanner import FolderScanner
+    from nixmerge.core.types import CompareMode, CompareOptions
 
     shown = []
     monkeypatch.setattr(mw.MainWindow, "_show_error", lambda self, t, m: shown.append(t))

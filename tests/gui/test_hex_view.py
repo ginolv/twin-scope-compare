@@ -12,9 +12,9 @@ from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QShortcut
 from PySide6.QtWidgets import QApplication, QDialog
 
-from twinscope.core.hexdiff import diff_hex, format_c_array
-from twinscope.gui import hex_view as hv
-from twinscope.gui.hex_view import (
+from nixmerge.core.hexdiff import diff_hex, format_c_array
+from nixmerge.gui import hex_view as hv
+from nixmerge.gui.hex_view import (
     HexCompareView,
     HexFindDialog,
     format_ascii,
@@ -23,7 +23,7 @@ from twinscope.gui.hex_view import (
     normalize_query,
     parse_offset,
 )
-from twinscope.gui.theme import view_colors
+from nixmerge.gui.theme import view_colors
 from tests.gui.helpers import stub_dialog
 
 _DATA16 = bytes(range(16))

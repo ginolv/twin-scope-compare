@@ -7,11 +7,11 @@ import time
 
 import pytest
 
-from twinscope.core import sync as sync_mod
-from twinscope.core import types as T
-from twinscope.core.rules.ruleset import BUILT_IN
-from twinscope.core.scan.scanner import FolderScanner
-from twinscope.core.sync import SyncAction, SyncOp, SyncPlan, apply_sync, plan_sync
+from nixmerge.core import sync as sync_mod
+from nixmerge.core import types as T
+from nixmerge.core.rules.ruleset import BUILT_IN
+from nixmerge.core.scan.scanner import FolderScanner
+from nixmerge.core.sync import SyncAction, SyncOp, SyncPlan, apply_sync, plan_sync
 
 TO_RIGHT = "to_right"
 TO_LEFT = "to_left"

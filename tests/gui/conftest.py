@@ -23,7 +23,7 @@ def _fresh_settings(tmp_path, monkeypatch):
     """
     from PySide6.QtCore import QSettings
 
-    from twinscope.gui import main_window as mw
+    from nixmerge.gui import main_window as mw
 
     monkeypatch.setattr(
         mw,

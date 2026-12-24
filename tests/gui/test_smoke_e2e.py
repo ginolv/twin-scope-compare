@@ -2,7 +2,7 @@
 import os
 import time
 
-from twinscope.gui.main_window import MainWindow
+from nixmerge.gui.main_window import MainWindow
 
 
 def test_e2e_folder_then_text(qapp, tmp_path):

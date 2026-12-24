@@ -1,10 +1,10 @@
 """表格比较入口接线:四卡/新建菜单 → setup → TABLE 会话 → worker → 结果;F5;动作矩阵。"""
 from PySide6.QtWidgets import QDialog
 
-from twinscope.gui import main_window as mw
-from twinscope.gui.home import CARDS, HomeWidget
-from twinscope.gui.session import SessionKind, TableSession
-from twinscope.gui.setup_dialogs import TableSetupDialog
+from nixmerge.gui import main_window as mw
+from nixmerge.gui.home import CARDS, HomeWidget
+from nixmerge.gui.session import SessionKind, TableSession
+from nixmerge.gui.setup_dialogs import TableSetupDialog
 from tests.gui.helpers import stub_dialog, wait_until
 
 

@@ -1,8 +1,8 @@
 import numpy as np
 
-from twinscope.core.image import diff_images
-from twinscope.gui.image_view import ImageSessionView, array_to_qimage, render_diff_overlay
-from twinscope.gui.theme import view_colors
+from nixmerge.core.image import diff_images
+from nixmerge.gui.image_view import ImageSessionView, array_to_qimage, render_diff_overlay
+from nixmerge.gui.theme import view_colors
 
 
 def _pair():

@@ -1,8 +1,8 @@
 """Task 1(四期):移动块检测 + 相似行配对——纯 core 后处理,测试即规格。"""
-from twinscope.core import types as T
-from twinscope.core.diff.engine import build_mapping, compare
-from twinscope.core.diff.postprocess import detect_moves, pair_similar
-from twinscope.core.rules.ruleset import BUILT_IN
+from nixmerge.core import types as T
+from nixmerge.core.diff.engine import build_mapping, compare
+from nixmerge.core.diff.postprocess import detect_moves, pair_similar
+from nixmerge.core.rules.ruleset import BUILT_IN
 
 
 def _gl(la, rb):

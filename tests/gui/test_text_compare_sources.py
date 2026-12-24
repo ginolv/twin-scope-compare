@@ -3,9 +3,9 @@ import os
 
 from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox
 
-from twinscope.gui import main_window as mw
-from twinscope.gui.session import SessionKind, SideSource
-from twinscope.gui.setup_dialogs import TextCompareSetupDialog
+from nixmerge.gui import main_window as mw
+from nixmerge.gui.session import SessionKind, SideSource
+from nixmerge.gui.setup_dialogs import TextCompareSetupDialog
 from tests.gui.helpers import stub_dialog, two_files
 
 

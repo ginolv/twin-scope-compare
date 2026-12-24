@@ -1,4 +1,4 @@
-from twinscope.core.text.linesplit import split_lines
+from nixmerge.core.text.linesplit import split_lines
 
 
 def test_lf():

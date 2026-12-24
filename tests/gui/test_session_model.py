@@ -2,16 +2,16 @@
 import os
 import time
 
-from twinscope.app.scratch import new_scratch_side
-from twinscope.gui.blank_text_view import TextEditorView
-from twinscope.gui.session import (
+from nixmerge.app.scratch import new_scratch_side
+from nixmerge.gui.blank_text_view import TextEditorView
+from nixmerge.gui.session import (
     SessionKind,
     SideSource,
     TextCompareSession,
     is_rich_route,
 )
-from twinscope.gui.text_view import TextCompareView
-from twinscope.gui.theme import view_colors
+from nixmerge.gui.text_view import TextCompareView
+from nixmerge.gui.theme import view_colors
 
 
 def _wait_debounce(qapp, ev, timeout_s: float = 5.0) -> None:
@@ -198,7 +198,7 @@ def test_blank_side_scratch_cleanup_failure_status_only(qapp, monkeypatch):
     s = TextCompareSession(view_colors("light"), SideSource.blank(p), SideSource.clipboard("x"))
     msgs = []
     s.statusMessage.connect(msgs.append)
-    monkeypatch.setattr("twinscope.gui.session.cleanup_scratch", lambda directory: False)
+    monkeypatch.setattr("nixmerge.gui.session.cleanup_scratch", lambda directory: False)
     s.cleanup()  # 失败仅状态栏提示(无弹窗)
     assert any("清理" in m for m in msgs)
 

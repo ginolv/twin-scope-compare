@@ -1,4 +1,4 @@
-"""冒烟隔离守卫:环境变量 TWINSCOPE_SETTINGS_DIR 让两条 QSettings 路径都改道
+"""冒烟隔离守卫:环境变量 NIXMERGE_SETTINGS_DIR 让两条 QSettings 路径都改道
 <dir>/settings.ini(IniFormat)——设置漏斗 `_settings()` 与 `main()` 的启动主题读取,
 独立验收冒烟(不走 pytest)不再污染真实用户配置。
 """
@@ -8,9 +8,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QSettings
 
-from twinscope.gui import main_window as mw
+from nixmerge.gui import main_window as mw
 
-ENV = "TWINSCOPE_SETTINGS_DIR"
+ENV = "NIXMERGE_SETTINGS_DIR"
 
 # conftest autouse 在测试装配期才 monkeypatch mw._settings;模块导入发生在收集期,
 # 此处捕获的是真实实现,供直接检验漏斗本体(绕开 conftest 的隔离替身)。
@@ -58,6 +58,6 @@ def test_main_reads_theme_through_settings_seam(qapp, monkeypatch):
     monkeypatch.setattr(mw, "MainWindow", _FakeWin)
     monkeypatch.setattr(mw, "_startup_sessions", lambda w, argv: None)
     monkeypatch.setattr(mw.QApplication, "exec", staticmethod(lambda: 0))
-    monkeypatch.setattr(sys, "argv", ["twinscope"])
+    monkeypatch.setattr(sys, "argv", ["nixmerge"])
     assert mw.main() == 0
     assert ("theme", "system") in seen, "main() 的主题读取必须走 _settings()"

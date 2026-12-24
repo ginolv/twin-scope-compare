@@ -1,8 +1,8 @@
 """文本比较编辑器视图(10A 由一期空白文本视图泛化):防抖/高亮/另存为/载荷只读与预填。"""
 from PySide6.QtGui import QColor
 
-from twinscope.gui.blank_text_view import TextEditorView
-from twinscope.gui.theme import view_colors
+from nixmerge.gui.blank_text_view import TextEditorView
+from nixmerge.gui.theme import view_colors
 
 
 def _editor(left=(True, ""), right=(True, "")) -> TextEditorView:

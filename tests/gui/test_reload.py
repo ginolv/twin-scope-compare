@@ -1,8 +1,8 @@
 """Task 8/10A:F5 按需重新加载(按会话类型与来源分派:file 重读/clipboard 重取/blank no-op)。"""
 import time
 
-from twinscope.gui import main_window as mw
-from twinscope.gui.session import SessionKind, SideSource
+from nixmerge.gui import main_window as mw
+from nixmerge.gui.session import SessionKind, SideSource
 from tests.gui.helpers import wait_until
 
 
@@ -217,8 +217,8 @@ def test_reload_vanished_file_surfaces_error_without_crash(qapp, tmp_path, monke
 
 def test_reload_action_disabled_for_blank_blank(qapp):
     """双空白侧无重载语义 → 工具栏重新加载禁用(10A)。"""
-    from twinscope.gui.session import TextCompareSession
-    from twinscope.gui.theme import view_colors
+    from nixmerge.gui.session import TextCompareSession
+    from nixmerge.gui.theme import view_colors
 
     w = mw.MainWindow()
     v = TextCompareSession(view_colors("light"), SideSource.blank(""), SideSource.blank(""))

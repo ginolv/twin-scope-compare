@@ -1,4 +1,4 @@
-from twinscope.gui import main_window as mw
+from nixmerge.gui import main_window as mw
 from tests.gui.helpers import wait_until, write_tree
 
 

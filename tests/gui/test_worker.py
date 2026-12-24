@@ -2,7 +2,7 @@ import time
 
 from PySide6.QtCore import QEventLoop, QTimer
 
-from twinscope.app.orchestrator import Worker
+from nixmerge.app.orchestrator import Worker
 
 
 def _wait(w: Worker, ms: int = 8000) -> dict:

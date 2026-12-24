@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import tempfile
 
-from twinscope.gui import main_window as mw
-from twinscope.gui.help_dialogs import ShortcutSheetDialog
+from nixmerge.gui import main_window as mw
+from nixmerge.gui.help_dialogs import ShortcutSheetDialog
 from tests.gui.helpers import make_mw
 
 
@@ -49,13 +49,13 @@ def test_about_reports_version(qapp, monkeypatch):
         staticmethod(lambda _parent, title, text: seen.append(text)))
     w._about()
     assert len(seen) == 1
-    assert "TwinScope 双镜比对" in seen[0] and "版本" in seen[0]
+    assert "NixMerge 双镜比对" in seen[0] and "版本" in seen[0]
 
 
 def test_open_config_dir_env_var(qapp, monkeypatch, tmp_path):
     w = make_mw(qapp, monkeypatch)
     target = tmp_path / "cfg"
-    monkeypatch.setenv("TWINSCOPE_SETTINGS_DIR", str(target))
+    monkeypatch.setenv("NIXMERGE_SETTINGS_DIR", str(target))
     seen: list[str] = []
     monkeypatch.setattr(
         mw.QDesktopServices, "openUrl",

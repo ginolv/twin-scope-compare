@@ -17,15 +17,15 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 
-from twinscope.core.rules.ruleset import BUILT_IN
-from twinscope.core.scan.scanner import FolderScanner
-from twinscope.core.types import Granularity
-from twinscope.gui import main_window as mw
-from twinscope.gui.blank_text_view import TextEditorView
-from twinscope.gui.folder_view import FolderView
-from twinscope.gui.session import FolderSession, SessionKind, SideSource, TextCompareSession
-from twinscope.gui.text_view import DiffTextView
-from twinscope.gui.theme import view_colors
+from nixmerge.core.rules.ruleset import BUILT_IN
+from nixmerge.core.scan.scanner import FolderScanner
+from nixmerge.core.types import Granularity
+from nixmerge.gui import main_window as mw
+from nixmerge.gui.blank_text_view import TextEditorView
+from nixmerge.gui.folder_view import FolderView
+from nixmerge.gui.session import FolderSession, SessionKind, SideSource, TextCompareSession
+from nixmerge.gui.text_view import DiffTextView
+from nixmerge.gui.theme import view_colors
 from tests.gui.helpers import two_files, wait_until, write_tree
 
 MOVED_HINT = "二进制文件,请用十六进制比较"
@@ -55,7 +55,7 @@ def _color_bands(img, rgba: int, lh: int) -> tuple[set[int], int]:
 
 def test_inline_granularity_broadcast_char_spans(qapp):
     v = _view()
-    from twinscope.core.types import Hunk, RowMapping, TextDiffResult
+    from nixmerge.core.types import Hunk, RowMapping, TextDiffResult
 
     res = TextDiffResult(["aXbY\n"], ["abcd\n"], [Hunk(0, 1, 0, 1)], [RowMapping(0, 0, 0)])
     v.set_result(res)
@@ -72,8 +72,8 @@ def test_inline_granularity_broadcast_char_spans(qapp):
 
 def test_inline_options_session_broadcast_and_rebuild(qapp, tmp_path):
     """会话/三栏面转发 + 路由重建后按缓存值重放(沿 set_display_options 面)。"""
-    from twinscope.gui.session import TextCompareSession
-    from twinscope.gui.triple_view import TripleTextView
+    from nixmerge.gui.session import TextCompareSession
+    from nixmerge.gui.triple_view import TripleTextView
 
     f = tmp_path / "a.py"
     f.write_text("x = 1\n", encoding="utf-8")
@@ -115,7 +115,7 @@ def test_main_window_broadcasts_inline_options(qapp, tmp_path):
 def test_show_inline_off_paints_no_inline_spans(qapp):
     v = _view()
     left, right = "alpha beta\n", "alpha gamma\n"
-    from twinscope.core.types import Hunk, RowMapping, TextDiffResult
+    from nixmerge.core.types import Hunk, RowMapping, TextDiffResult
 
     res = TextDiffResult([left], [right], [Hunk(0, 1, 0, 1)], [RowMapping(0, 0, 0)])
     v.set_result(res)
@@ -196,7 +196,7 @@ def test_tab_spaces_broadcast_to_editor_sessions(qapp):
 def test_moved_rows_painted_with_moved_role(qapp):
     left_v = _view("left")
     right_v = _view("right")
-    from twinscope.core.diff.engine import compare
+    from nixmerge.core.diff.engine import compare
 
     # 左 [A x B] vs 右 [x B A]:A 移动;右侧屏行 3(右原文行 2)为配对段,
     # 右原文行 0 与左域 moved 值撞号 —— 不得误染(约束①)
@@ -217,7 +217,7 @@ def test_moved_rows_painted_with_moved_role(qapp):
 
 
 def test_similar_pair_rows_use_paired_line_for_inline(qapp):
-    from twinscope.core.diff.engine import compare
+    from nixmerge.core.diff.engine import compare
 
     left = "foo one\nbar two\n"
     right = "bar two!\nfoo one!\n"
@@ -258,7 +258,7 @@ def _folder_view(tmp_path) -> tuple[FolderView, object]:
     rp = tmp_path / "r"
     write_tree(lp, {"a.png": "x", "f.bin": "y", "d.txt": "1", "w.weird": "2"})
     write_tree(rp, {"a.png": "y", "f.bin": "z", "d.txt": "9", "w.weird": "3"})
-    from twinscope.core.types import CompareMode, CompareOptions
+    from nixmerge.core.types import CompareMode, CompareOptions
 
     res = FolderScanner().compare(
         str(lp), str(rp), CompareOptions(mode=CompareMode.CONTENT), BUILT_IN["default"]

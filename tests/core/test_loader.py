@@ -1,7 +1,7 @@
 import pytest
 
-from twinscope.app.loader import load_text_side
-from twinscope.core.types import BinaryFileError, DiffOptions, FileTooLargeError
+from nixmerge.app.loader import load_text_side
+from nixmerge.core.types import BinaryFileError, DiffOptions, FileTooLargeError
 
 
 def test_loader_too_large(tmp_path):
