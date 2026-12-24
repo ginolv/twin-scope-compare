@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import tempfile
+from dataclasses import replace as dc_replace
 
 from PySide6.QtCore import QSettings, Qt, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QShortcut
@@ -1037,6 +1038,14 @@ class MainWindow(QMainWindow):
         for s in self._sessions:
             if hasattr(s, "set_lineno_visible"):
                 s.set_lineno_visible(lineno)
+        # 文件夹忽略规则广播(五期任务):用户级黑名单编辑即时更新会话 rules
+        # (不自动重扫,F5 生效);show_ignored 显隐开关在视图接线后同处广播
+        for s in self._sessions:
+            if isinstance(s, FolderSession):
+                s.rules = self._folder_rules(opts)
+                if hasattr(s.folder_view, "set_show_ignored"):
+                    s.folder_view.set_show_ignored(
+                        bool(opts.get("folder/show_ignored", False)))
         if save:
             # 颜色定制广播(四期 T5):仅确定时按 QSettings 覆盖重建 ViewColors 并套用
             # 全部开视图(颜色键在对话框预览态已落盘,读侧经 view_colors 漏斗);
@@ -1106,6 +1115,16 @@ class MainWindow(QMainWindow):
             pass
         w.deleteLater()
 
+    def _folder_rules(self, opts: dict | None = None):
+        """文件夹会话忽略规则:BUILT_IN 默认 + 用户级黑名单(空格分隔 glob)合成。"""
+        o = opts if opts is not None else load_options()
+        # .get 防御:_apply_options 可能收到部分键 dict(如颜色预览仅含颜色键)
+        return dc_replace(
+            BUILT_IN["default"],
+            exclude_globs=tuple(str(o.get("folder/exclude_globs", "")).split()),
+            exclude_dir_globs=tuple(str(o.get("folder/exclude_dir_globs", "")).split()),
+        )
+
     def _create_folder_session(self, lp: str, rp: str) -> None:
         lp, rp = lp.strip(), rp.strip()
         if not os.path.isdir(lp):
@@ -1114,8 +1133,10 @@ class MainWindow(QMainWindow):
         if not os.path.isdir(rp):
             self.statusBar().showMessage(f"右侧目录不存在:{rp}")
             return
-        session = FolderSession(self._colors)
+        session = FolderSession(self._colors, rules=self._folder_rules(load_options()))
         session.left_root, session.right_root = lp, rp
+        session.folder_view.set_show_ignored(
+            bool(load_options()["folder/show_ignored"]))  # 新会话按持久化值显隐忽略项
         session.title = self._title_for(SessionKind.FOLDER, "文件夹比较")
         self._add_session(session)
         session.rerunRequested.emit()
@@ -1141,7 +1162,7 @@ class MainWindow(QMainWindow):
             session.recursive = bool(defaults["folder/include_subdirs"])
             session.ignore_codepage = bool(defaults["folder/ignore_codepage"])
         opt = session.opt
-        rules = BUILT_IN["default"]
+        rules = session.rules  # 忽略规则快照(创建时钉住,可经选项/右键更新,F5 沿用)
         worker = Worker(
             lambda token, progress: scanner.compare(
                 l_root, r_root, opt, rules, token, progress,
@@ -1162,10 +1183,11 @@ class MainWindow(QMainWindow):
             return
         session.set_result(result)
         s = result.stats
-        self.statusBar().showMessage(
-            f"完成:{len(result.rows)} 项(相同 {s.same} / 不同 {s.different}"
-            f" / 仅左 {s.left_only} / 仅右 {s.right_only})"
-        )
+        msg = (f"完成:{len(result.rows)} 项(相同 {s.same} / 不同 {s.different}"
+               f" / 仅左 {s.left_only} / 仅右 {s.right_only}")
+        if s.ignored:
+            msg += f" / 已忽略 {s.ignored}"
+        self.statusBar().showMessage(msg + ")")
 
     def _folder_failed(self, msg: str, gen: int, session: FolderSession) -> None:
         if gen != self._generation or session not in self._sessions:

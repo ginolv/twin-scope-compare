@@ -86,8 +86,50 @@ class TestScanner:
         res = FolderScanner().compare(
             str(lp), str(rp), T.CompareOptions(mode=T.CompareMode.SIZE), rules
         )
+        by = {row.relpath: row for row in res.rows}
+        # 忽略项不再丢弃:标 IGNORED 进列表(目录忽略条目不展开子文件)
+        assert set(by) == {"a.txt", "b.log", "build"}
+        assert by["b.log"].status is T.EntryStatus.IGNORED
+        assert by["build"].status is T.EntryStatus.IGNORED and by["build"].is_dir
+        assert by["a.txt"].status is T.EntryStatus.SAME
+        assert res.stats.ignored == 2
+        assert res.stats.same == 1 and res.stats.errors == 0
+
+    def test_exclude_entry_side_consistent(self, tmp_path):
+        # 忽略判定由 relpath 决定,两侧一致:同 relpath 一侧正常内容不同也标 IGNORED
+        lp = tmp_path / "l"
+        rp = tmp_path / "r"
+        _mk(str(lp), {"skip.me": "x", "keep.txt": "1"})
+        _mk(str(rp), {"skip.me": "y", "keep.txt": "2"})
+        rules = RuleSet(rule_id="t", exclude_globs=("skip.me",))
+        res = FolderScanner().compare(
+            str(lp), str(rp), T.CompareOptions(mode=T.CompareMode.CONTENT), rules
+        )
+        by = {row.relpath: row for row in res.rows}
+        assert by["skip.me"].status is T.EntryStatus.IGNORED
+        assert by["keep.txt"].status is T.EntryStatus.DIFFERENT
+        assert res.stats.ignored == 1
+
+    def test_ignored_dir_not_recursive_and_no_children(self, tmp_path):
+        lp = tmp_path / "l"
+        rp = tmp_path / "r"
+        _mk(str(lp), {"vendor/a.txt": "1"})
+        _mk(str(rp), {"vendor/a.txt": "2", "top.txt": "t"})
+        rules = RuleSet(rule_id="t", exclude_dir_globs=("vendor",))
+        res = FolderScanner().compare(
+            str(lp), str(rp), T.CompareOptions(mode=T.CompareMode.CONTENT), rules
+        )
         rels = set(res.index_by_relpath())
-        assert rels == {"a.txt"}
+        assert rels == {"vendor", "top.txt"}, "忽略目录子条目不入 rows"
+
+    def test_non_recursive_keeps_excluded_dirs_hidden(self, tmp_path):
+        # 递归关:排除目录不出现(先于忽略判定的仅顶层语义)
+        lp = tmp_path / "l"
+        _mk(str(lp), {"top.txt": "t", "build/x.txt": "2"})
+        rules = RuleSet(rule_id="t", exclude_dir_globs=("build",))
+        entries = FolderScanner().scan_side(str(lp), rules, recursive=False)
+        assert [e.relpath for e in entries if e.is_dir] == []
+        assert any(e.relpath == "top.txt" for e in entries)
 
     def test_cancel(self, tmp_path):
         lp = tmp_path / "l"

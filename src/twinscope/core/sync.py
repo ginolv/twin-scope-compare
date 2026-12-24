@@ -183,7 +183,8 @@ def plan_sync(
     - mirror: copy 全部 + 仅目标侧文件 → delete(删除不受策略影响)
     - update: 仅源侧 → copy;DIFFERENT → newer 判定(skip/backup 仍生效,overwrite 无附加)
     - delete_orphans: 仅目标侧文件 → delete
-    ERROR 行与 DIFFERENT 目录(类型冲突)一律不动。输出按目标相对路径排序,同组
+    ERROR 行、IGNORED 行(忽略规则命中,永不参与同步)与 DIFFERENT 目录(类型冲突)
+    一律不动。输出按目标相对路径排序,同组
     backup 前置 op 紧邻其覆盖 op;copies 在前 deletes 在后(路径互不相交,顺序无关)。
     """
     if strategy not in STRATEGIES:
@@ -244,7 +245,7 @@ def plan_sync(
                                     action, strategy, tol_ns, src_root, dst_root)
             if group is not None:
                 copies.append((row.relpath, group))
-        # SAME / ERROR / 类型冲突目录:不动
+        # SAME / ERROR / IGNORED(忽略规则命中,永不同步)/ 类型冲突目录:不动
 
     ops = [op for _, group in sorted(copies, key=lambda item: item[0]) for op in group]
     ops += [op for _, op in sorted(deletes, key=lambda item: item[0])]

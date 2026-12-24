@@ -345,6 +345,37 @@ class TestPlanMatrix:
             plan_sync(lroot, rroot, [], SyncAction(TO_RIGHT, "copy"), "bogus")
 
 
+class TestIgnoredRows:
+    """IGNORED 行(忽略规则命中)永不同步:四动作×双方向全部跳过(spec 忽略语义)。"""
+
+    def test_ignored_rows_skipped_for_all_actions(self, tmp_path):
+        lroot, rroot = _mkpair(tmp_path, {"k.txt": "K", "ig.txt": "L"}, {"k.txt": "K2", "ig.txt": "R"})
+        ts = int(time.time() * 1e9)
+        ig = T.AlignedRow(
+            "ig.txt", "ig.txt", False, T.EntryStatus.IGNORED,
+            T.VfsEntry("ig.txt", "ig.txt", False, 1, ts, True),
+            T.VfsEntry("ig.txt", "ig.txt", False, 1, ts, True))
+        # 对照行 k.txt(DIFFERENT)证明 plan 正常工作;IGNORED 行不重复参与判定
+        rows = [r for r in _rows(lroot, rroot) if r.relpath != "ig.txt"]
+        rows.append(ig)
+        for mode in MODES:
+            for direction in (TO_RIGHT, TO_LEFT):
+                p = plan_sync(lroot, rroot, rows, SyncAction(direction, mode), "overwrite")
+                assert all(o.dst != os.path.join(rroot, "ig.txt")
+                           and o.src != os.path.join(lroot, "ig.txt")
+                           for o in p.ops), f"{direction}/{mode}: IGNORED 行不得产生 op"
+        p = plan_sync(lroot, rroot, rows, SyncAction(TO_RIGHT, "copy"), "overwrite")
+        assert ("copy", "L:k.txt", "R:k.txt", "overwrite") in _sig(p, lroot, rroot)
+
+    def test_ignored_dir_row_no_expansion(self, tmp_path):
+        # 单侧目录若被标 IGNORED,整树展开循环(status is src_only)也不命中
+        lroot, rroot = _mkpair(tmp_path, {"vend/a.txt": "1"}, {})
+        rows = [T.AlignedRow("vend", "vend", True, T.EntryStatus.IGNORED,
+                             T.VfsEntry("vend", "vend", True, ignored=True), None)]
+        p = plan_sync(lroot, rroot, rows, SyncAction(TO_RIGHT, "copy"), "overwrite")
+        assert p.ops == []
+
+
 class TestPlanPurity:
     def test_plan_no_side_effects(self, tmp_path):
         lroot, rroot = _mkpair(

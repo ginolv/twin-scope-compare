@@ -12,6 +12,7 @@ class EntryStatus(Enum):
     LEFT_ONLY = "left_only"
     RIGHT_ONLY = "right_only"
     ERROR = "error"
+    IGNORED = "ignored"  # 命中忽略规则(黑名单):不参与判定与同步,视图可按开关显隐
 
 
 class CompareMode(Enum):
@@ -120,6 +121,7 @@ class VfsEntry:
     is_dir: bool
     size: int = 0
     mtime_ns: int = 0
+    ignored: bool = False  # 命中忽略规则(黑名单);对齐时任一侧 ignored → IGNORED
 
 
 @dataclass
@@ -140,6 +142,7 @@ class FolderStats:
     left_only: int = 0
     right_only: int = 0
     errors: int = 0
+    ignored: int = 0  # 命中忽略规则的条目数(不计入 errors)
 
 
 @dataclass

@@ -34,6 +34,10 @@ DEFAULTS = {
     "text/tab_inserts_spaces": False,
     "folder/include_subdirs": True,
     "folder/ignore_codepage": False,
+    # 五期任务:忽略黑名单(用户级 glob 空格分隔)+ 忽略项显隐开关
+    "folder/exclude_globs": "",
+    "folder/exclude_dir_globs": "",
+    "folder/show_ignored": False,
     "filetypes/image_exts": "*.png *.jpg *.jpeg *.bmp *.gif *.webp *.tif *.tiff",
     "filetypes/binary_exts": "*.bin *.frx",
 }
@@ -47,7 +51,7 @@ def _fresh_settings(tmp_path, monkeypatch):
 
 
 def test_option_defaults_match_settings_keys():
-    assert OPTION_DEFAULTS == DEFAULTS  # 设置键与默认值冻结(四期 16→25 键,五期 26 键)
+    assert OPTION_DEFAULTS == DEFAULTS  # 设置键与默认值冻结(四期 16→25 键,五期 29 键)
 
 
 def test_dialog_lists_five_categories(qapp):
@@ -194,6 +198,113 @@ def test_folder_page_include_subdirs_and_codepage(qapp):
     dlg.chk_codepage.setChecked(True)
     assert dlg.result_options()["folder/include_subdirs"] is False
     assert dlg.result_options()["folder/ignore_codepage"] is True
+
+
+# ---- 五期任务:忽略黑名单(用户级 glob 两键 + 显隐开关,均为即时广播面) ----
+
+def test_folder_page_exclude_globs_roundtrip(qapp):
+    """忽略黑名单两 QLineEdit:构造注入 + 编辑写回往返 + 显隐开关默认不勾。"""
+    opts = dict(DEFAULTS)
+    opts["folder/exclude_globs"] = "*.log build"
+    opts["folder/exclude_dir_globs"] = "vendor"
+    dlg = OptionsDialog(opts)
+    assert dlg.ed_exclude_globs.text() == "*.log build"
+    assert dlg.ed_exclude_dir_globs.text() == "vendor"
+    assert dlg.chk_show_ignored.isChecked() is False
+    dlg.ed_exclude_globs.setText("*.log *.tmp")
+    dlg.ed_exclude_dir_globs.setText("vendor target")
+    dlg.chk_show_ignored.setChecked(True)
+    assert dlg.result_options()["folder/exclude_globs"] == "*.log *.tmp"
+    assert dlg.result_options()["folder/exclude_dir_globs"] == "vendor target"
+    assert dlg.result_options()["folder/show_ignored"] is True
+
+
+def test_folder_page_exclude_keys_emit_preview(qapp):
+    """三新键属即时广播面(显示开关即时渲染;globs 即时更新会话规则)。"""
+    calls = []
+    dlg = OptionsDialog(dict(DEFAULTS), on_preview=lambda o: calls.append(o))
+    dlg.ed_exclude_globs.setText("*.log")
+    assert calls and calls[-1]["folder/exclude_globs"] == "*.log"
+    dlg.ed_exclude_dir_globs.setText("build")
+    assert calls[-1]["folder/exclude_dir_globs"] == "build"
+    dlg.chk_show_ignored.setChecked(True)
+    assert calls[-1]["folder/show_ignored"] is True
+
+
+def test_folder_exclude_keys_persist_and_roundtrip(qapp, tmp_path, monkeypatch):
+    _fresh_settings(tmp_path, monkeypatch)
+    w = mw.MainWindow()
+    dlg = OptionsDialog(dict(DEFAULTS), on_preview=w._apply_options)
+    dlg.ed_exclude_globs.setText("*.log *.tmp")
+    dlg.ed_exclude_dir_globs.setText("build vendor")
+    dlg.chk_show_ignored.setChecked(True)
+    dlg.accept()
+    opts = mw.load_options()
+    assert opts["folder/exclude_globs"] == "*.log *.tmp"
+    assert opts["folder/exclude_dir_globs"] == "build vendor"
+    assert opts["folder/show_ignored"] is True
+    dlg2 = OptionsDialog(mw.load_options(), on_preview=w._apply_options)
+    assert dlg2.chk_show_ignored.isChecked() is True
+
+
+def test_folder_rules_merges_user_excludes(qapp, tmp_path, monkeypatch):
+    """_folder_rules:BUILT_IN 默认 + 用户级 glob 合成;键为空时与默认完全一致。"""
+    _fresh_settings(tmp_path, monkeypatch)
+    w = mw.MainWindow()
+    base = w._folder_rules()
+    assert base.exclude_globs == () and base.exclude_dir_globs == ()
+    assert base.rule_id == "default"
+    mw._settings().setValue("folder/exclude_globs", "*.log *.tmp")
+    mw._settings().setValue("folder/exclude_dir_globs", "build")
+    rules = w._folder_rules(mw.load_options())
+    assert rules.exclude_globs == ("*.log", "*.tmp")
+    assert rules.exclude_dir_globs == ("build",)
+
+
+def test_new_folder_session_snapshots_user_rules(qapp, tmp_path, monkeypatch):
+    """新文件夹会话创建时快照用户级黑名单;F5 重扫沿用会话 rules 快照。"""
+    _fresh_settings(tmp_path, monkeypatch)
+    mw._settings().setValue("folder/exclude_globs", "*.log")
+    captured = []
+    real_compare = mw.FolderScanner.compare
+
+    def spy(self, lp, rp, opt, rules, token, progress, **kw):
+        captured.append(rules)
+        return real_compare(self, lp, rp, opt, rules, token, progress, **kw)
+
+    monkeypatch.setattr(mw.FolderScanner, "compare", spy)
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
+    lp.mkdir()
+    rp.mkdir()
+    w = mw.MainWindow()
+    w._create_folder_session(str(lp), str(rp))
+    wait_until(lambda: len(captured) >= 1, qapp)
+    assert captured[0].exclude_globs == ("*.log",)
+    assert captured[0] is w._sessions[0].rules
+
+    mw._settings().setValue("folder/exclude_globs", "")  # 改默认值不影响既有会话
+    w._sessions[0].reload("both")
+    wait_until(lambda: len(captured) >= 2, qapp)
+    assert captured[1].exclude_globs == ("*.log",)  # F5 沿用
+
+
+def test_apply_options_updates_folder_session_rules(qapp, tmp_path, monkeypatch):
+    """选项预览即时更新活动会话 rules(不自动重扫);回滚恢复。"""
+    _fresh_settings(tmp_path, monkeypatch)
+    w = mw.MainWindow()
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
+    lp.mkdir()
+    rp.mkdir()
+    w._create_folder_session(str(lp), str(rp))
+    session = w._sessions[0]
+    assert session.rules.exclude_globs == ()
+    dlg = OptionsDialog(dict(DEFAULTS), on_preview=w._apply_options)
+    dlg.ed_exclude_globs.setText("*.log")
+    assert session.rules.exclude_globs == ("*.log",)  # 预览即更新
+    dlg.reject()
+    assert session.rules.exclude_globs == ()  # 回滚恢复
 
 
 def test_filetypes_page_roundtrip(qapp):

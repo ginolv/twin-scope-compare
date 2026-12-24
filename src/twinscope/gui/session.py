@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
 from ..app.loader import load_text_side
 from ..app.scratch import cleanup_scratch
+from ..core.rules.ruleset import BUILT_IN, RuleSet
 from ..core.types import CompareOptions, DiffOptions
 from .address_bar import AddressBar, source_label
 from .folder_view import FolderView
@@ -113,8 +114,11 @@ class FolderSession(SessionView):
     can_reload = True
 
     openImageCompare = Signal(str, str)  # 四期 T7:图片扩展名下钻直建图片会话(主窗接线)
+    # 五期任务行级操作转发:行级复制(预演)与加入忽略列表(会话级/用户级)
+    copyRowsRequested = Signal(object, str)
+    ignoreRowsRequested = Signal(object, str)
 
-    def __init__(self, colors: ViewColors) -> None:
+    def __init__(self, colors: ViewColors, rules: RuleSet | None = None) -> None:
         super().__init__(SessionKind.FOLDER, "文件夹比较")
         self.folder_view = FolderView(self, colors=colors)
         # 顶部地址条(五期追加 §8.2):左右根地址,换根后刷新
@@ -135,6 +139,9 @@ class FolderSession(SessionView):
         # F5 重扫沿用,不随选项对话框默认值漂移
         self.recursive = True
         self.ignore_codepage = False
+        # 忽略规则快照(五期任务):创建时钉住;选项对话框/右键加入经主窗更新本属性,
+        # F5 重新加载后生效。默认无自定义排除(BUILT_IN["default"])
+        self.rules = rules if rules is not None else BUILT_IN["default"]
         # 拖放重设根目录 → 下次 rerun 前需主窗口确认(Task 9)
         self._confirm_rescan = False
         # 拖放已替换的 (side, 旧根):拒绝确认时回滚用;接受后清除
@@ -144,6 +151,8 @@ class FolderSession(SessionView):
         self.folder_view.open_text_compare.connect(self.openTextCompare)
         self.folder_view.open_image_compare.connect(self.openImageCompare)  # 四期 T7
         self.folder_view.status_hint.connect(self.statusMessage)  # 下钻提示转状态栏
+        self.folder_view.copy_rows_requested.connect(self.copyRowsRequested)  # 五期任务
+        self.folder_view.ignore_rows_requested.connect(self.ignoreRowsRequested)
 
     @property
     def left_root(self) -> str:

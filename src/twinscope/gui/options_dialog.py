@@ -67,6 +67,11 @@ OPTION_DEFAULTS: dict[str, object] = {
     "text/tab_inserts_spaces": False,
     "folder/include_subdirs": True,
     "folder/ignore_codepage": False,
+    # 五期任务:忽略黑名单(用户级,空格分隔 glob;右键「添加至忽略列表(用户级别)」
+    # 也写这两键,对话框文件夹页是管理面);show_ignored 为列表显隐开关
+    "folder/exclude_globs": "",
+    "folder/exclude_dir_globs": "",
+    "folder/show_ignored": False,
     "filetypes/image_exts": "*.png *.jpg *.jpeg *.bmp *.gif *.webp *.tif *.tiff",
     "filetypes/binary_exts": "*.bin *.frx",
 }
@@ -597,6 +602,34 @@ class OptionsDialog(QDialog):
             lambda v: self._set("folder/ignore_codepage", bool(v)))
         lay.addWidget(self.chk_subdirs)
         lay.addWidget(self.chk_codepage)
+        # 五期任务:忽略黑名单管理面(用户级持久化;会话级忽略仅在会话内存,不经此)
+        note = QLabel(
+            "忽略规则用 glob 通配符(* 任意段、** 跨目录、? 单字符),以空格分隔:"
+            "文件样式匹配相对路径,目录样式匹配目录路径或目录名。"
+            "命中项标为「已忽略」——不参与比较判定与同步;右键菜单"
+            "「添加至忽略列表(用户级别)」写入的条目也在此管理。"
+            "规则对当前会话按 F5 重新加载后生效。"
+        )
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        for label_text, attr, key in (
+            ("忽略文件样式", "ed_exclude_globs", "folder/exclude_globs"),
+            ("忽略目录样式", "ed_exclude_dir_globs", "folder/exclude_dir_globs"),
+        ):
+            row = QHBoxLayout()
+            row.addWidget(QLabel(label_text))
+            edit = QLineEdit(str(self._options[key]))
+            setattr(self, attr, edit)
+            row.addWidget(edit, 1)
+            lay.addLayout(row)
+            # 初始化先于连线(与 filetypes 页同款);编辑即时预览(更新会话规则)
+            edit.textChanged.connect(
+                lambda text, k=key: self._set(k, str(text), preview=True))
+        self.chk_show_ignored = QCheckBox("显示已忽略项")
+        self.chk_show_ignored.setChecked(bool(self._options["folder/show_ignored"]))
+        self.chk_show_ignored.toggled.connect(
+            lambda v: self._set("folder/show_ignored", bool(v), preview=True))
+        lay.addWidget(self.chk_show_ignored)
         lay.addStretch()
 
     def _build_filetypes_page(self) -> None:

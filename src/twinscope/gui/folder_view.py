@@ -14,7 +14,7 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QTreeView
+from PySide6.QtWidgets import QMenu, QTreeView
 
 from ..core.types import AlignedRow, EntryStatus, FolderDiffResult
 from .theme import ViewColors, view_colors
@@ -27,7 +27,10 @@ STATUS_TEXT = {
     EntryStatus.LEFT_ONLY: "仅左侧",
     EntryStatus.RIGHT_ONLY: "仅右侧",
     EntryStatus.ERROR: "错误",
+    EntryStatus.IGNORED: "已忽略",
 }
+
+_IGNORED_COLOR = "#9e9e9e"  # 忽略项灰显(有意不走 ViewColors 角色:三处主题冻结面零改动)
 
 
 def status_color(colors: ViewColors, status: EntryStatus) -> str | None:
@@ -40,6 +43,7 @@ def status_color(colors: ViewColors, status: EntryStatus) -> str | None:
         EntryStatus.LEFT_ONLY: colors.folder_status_left_only,
         EntryStatus.RIGHT_ONLY: colors.folder_status_right_only,
         EntryStatus.ERROR: colors.folder_status_error,
+        EntryStatus.IGNORED: _IGNORED_COLOR,
     }
     return m.get(status)
 
@@ -53,6 +57,25 @@ def format_size(n: int) -> str:
         if v < 1024:
             return f"{v:.1f} {unit}"
     return f"{v:.1f} TB"
+
+
+def allowed_copy_directions(rows: list[AlignedRow]) -> set[str]:
+    """行级复制方向允许集(纯函数):全行可行才启用对应菜单项。
+
+    to_right ⇔ 每行 LEFT_ONLY(文件/目录均可,目录整树展开)或 DIFFERENT 文件;
+    to_left 镜像。SAME/ERROR/IGNORED/DIFFERENT 目录(类型冲突)永不可复制。
+    """
+    to_right, to_left = True, True
+    for row in rows:
+        if row.status is EntryStatus.LEFT_ONLY:
+            to_left = False
+        elif row.status is EntryStatus.RIGHT_ONLY:
+            to_right = False
+        elif row.status is EntryStatus.DIFFERENT and not row.is_dir:
+            pass  # DIFFERENT 文件双向可复制(目标侧覆盖,策略在同步对话框选择)
+        else:
+            return set()  # SAME/ERROR/IGNORED/DIFFERENT 目录混入 → 整组不可复制
+    return {d for d, ok in (("to_right", to_right), ("to_left", to_left)) if ok}
 
 
 @dataclass
@@ -81,12 +104,15 @@ class FolderDiffModel(QAbstractItemModel):
         self._root = _Node(None, None)
         self._result: FolderDiffResult | None = None
         self.nodes: dict[str, _Node] = {}
+        # 忽略项显隐(五期任务):独立于 4 态 filter_state;默认隐藏
+        self._show_ignored = False
         self._show = {
             EntryStatus.SAME: True,
             EntryStatus.DIFFERENT: True,
             EntryStatus.LEFT_ONLY: True,
             EntryStatus.RIGHT_ONLY: True,
             EntryStatus.ERROR: True,
+            EntryStatus.IGNORED: self._show_ignored,
         }
 
     @property
@@ -115,7 +141,16 @@ class FolderDiffModel(QAbstractItemModel):
             EntryStatus.LEFT_ONLY: left_only,
             EntryStatus.RIGHT_ONLY: right_only,
             EntryStatus.ERROR: True,
+            EntryStatus.IGNORED: self._show_ignored,  # 4 态过滤不重置忽略项显隐
         }
+        self.beginResetModel()
+        self._apply_filter()
+        self.endResetModel()
+
+    def set_show_ignored(self, on: bool) -> None:
+        """忽略项显隐开关(五期任务):切换后 IGNORED 行按新值重过滤。"""
+        self._show_ignored = bool(on)
+        self._show[EntryStatus.IGNORED] = self._show_ignored
         self.beginResetModel()
         self._apply_filter()
         self.endResetModel()
@@ -213,6 +248,10 @@ class FolderView(QTreeView):
     # 四期 T7 下钻路由:图片扩展名命中 → 直建图片会话;二进制命中 → 提示不建会话
     open_image_compare = Signal(str, str)
     status_hint = Signal(str)
+    # 五期任务行级操作:rows(list[AlignedRow])+ 方向("to_right"/"to_left")/
+    # 忽略级别("session"/"user");主窗接线 SyncDialog 预演与忽略列表落盘
+    copy_rows_requested = Signal(object, str)
+    ignore_rows_requested = Signal(object, str)
 
     def __init__(self, parent=None, colors: ViewColors | None = None) -> None:
         super().__init__(parent)
@@ -221,6 +260,10 @@ class FolderView(QTreeView):
         self.setExpandsOnDoubleClick(False)
         self.setRootIsDecorated(True)
         self.doubleClicked.connect(self._on_double)
+        # 五期任务:多选 + 右键菜单(行级复制/加入忽略列表)
+        self.setSelectionMode(QTreeView.SelectionMode.ExtendedSelection)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._on_context_menu)
         # 按需重载(Task 8):待恢复的展开/选中快照,在下次 set_result 后消费
         # (expanded=捕获时已展开的目录;known_dirs=捕获时已存在的目录,
         #  用于区分「用户折叠」与「捕获后新增」的目录)
@@ -292,6 +335,10 @@ class FolderView(QTreeView):
         self._model.set_filter(same, different, left_only, right_only)
         self.expandAll()
 
+    def set_show_ignored(self, on: bool) -> None:
+        self._model.set_show_ignored(on)
+        self.expandAll()
+
     def set_colors(self, colors: ViewColors) -> None:
         """新配色套用已有结果(模型重置刷新;重置会折叠全部 → 展开态先捕获后恢复)。"""
         expanded = [
@@ -323,8 +370,8 @@ class FolderView(QTreeView):
         if not index.isValid() or self._model.result is None:
             return
         row: AlignedRow = index.internalPointer().row
-        if row.is_dir or row.status is EntryStatus.ERROR:
-            return
+        if row.is_dir or row.status in (EntryStatus.ERROR, EntryStatus.IGNORED):
+            return  # 忽略项不参与下钻(不建文本/图片比较会话)
         if row.left is None or row.right is None:
             return
         lp = os.path.join(self._model.result.left_root, *row.relpath.split("/"))
@@ -338,3 +385,45 @@ class FolderView(QTreeView):
             self.status_hint.emit("二进制文件,请用十六进制比较")  # 不建会话
             return
         self.open_text_compare.emit(lp, rp)  # 其余:文本下钻(现状)
+
+    # ---- 五期任务:右键菜单(行级复制 / 加入忽略列表) ----
+    def _selected_rows(self) -> list[AlignedRow]:
+        """选中行集;无选区回退光标所在行,再无则空(菜单不弹)。"""
+        sel = self.selectionModel().selectedRows()
+        rows = [i.internalPointer().row for i in sel
+                if i.isValid() and i.internalPointer() is not None]
+        if rows:
+            return rows
+        cur = self.currentIndex()
+        if cur.isValid() and cur.internalPointer() is not None:
+            return [cur.internalPointer().row]
+        return []
+
+    def _on_context_menu(self, pos) -> None:
+        if self._model.result is None:
+            return  # 无扫描结果(首页)不弹
+        rows = self._selected_rows()
+        if not rows:
+            return  # 空白区不弹
+        menu = QMenu(self)
+        dirs = allowed_copy_directions(rows)
+        act_right = menu.addAction("复制到右侧")
+        act_right.setEnabled("to_right" in dirs)
+        act_left = menu.addAction("复制到左侧")
+        act_left.setEnabled("to_left" in dirs)
+        menu.addSeparator()
+        ig_menu = menu.addMenu("添加至忽略列表")
+        act_ig_session = ig_menu.addAction("会话级别")
+        act_ig_user = ig_menu.addAction("用户级别(含新会话)")
+        ignorable = any(r.status is not EntryStatus.IGNORED for r in rows)
+        for a in (act_ig_session, act_ig_user):
+            a.setEnabled(ignorable)
+        chosen = menu.exec(self.viewport().mapToGlobal(pos))
+        if chosen is act_right:
+            self.copy_rows_requested.emit(rows, "to_right")
+        elif chosen is act_left:
+            self.copy_rows_requested.emit(rows, "to_left")
+        elif chosen is act_ig_session:
+            self.ignore_rows_requested.emit(rows, "session")
+        elif chosen is act_ig_user:
+            self.ignore_rows_requested.emit(rows, "user")

@@ -147,20 +147,22 @@ class FolderScanner:
                     except OSError:
                         is_dir = False
                     if is_dir:
-                        if rules.excludes_dir(r):
-                            continue
                         if not recursive:
-                            continue  # 递归关:子目录条目(含其内容)整体不出现
-                        out.append(VfsEntry(r, e.name, True))
-                        walk(e.path, r)
+                            continue  # 递归关:子目录条目(含其内容)整体不出现(先于忽略判定)
+                        dir_ignored = rules.excludes_dir(r)
+                        # 忽略目录:条目仍入列表(IGNORED 可展示)但整树不递归
+                        out.append(VfsEntry(r, e.name, True, ignored=dir_ignored))
+                        if not dir_ignored:
+                            walk(e.path, r)
                     else:
-                        if not rules.matches(r):
-                            continue
+                        ignored = not rules.matches(r)
+                        # 忽略文件仍 stat(大小/时间列可显示);判定与同步按 IGNORED 跳过
                         try:
                             st = e.stat(follow_symlinks=False)
-                            out.append(VfsEntry(r, e.name, False, st.st_size, st.st_mtime_ns))
+                            out.append(VfsEntry(r, e.name, False, st.st_size,
+                                                st.st_mtime_ns, ignored))
                         except OSError:
-                            out.append(VfsEntry(r, e.name, False, size=-1))
+                            out.append(VfsEntry(r, e.name, False, size=-1, ignored=ignored))
                     count += 1
                     if progress is not None and count % 200 == 0:
                         progress(count, 0, f"已扫描 {count} 项")
@@ -195,8 +197,12 @@ class FolderScanner:
         stats = FolderStats()
         for rel in sorted(set(lm) | set(rm)):
             lentry, rentry = lm.get(rel), rm.get(rel)
-            status = classify_entry(lentry, rentry, opt, left_root, right_root, token,
-                                    ignore_codepage=ignore_codepage)
+            if (lentry is not None and lentry.ignored) or (rentry is not None
+                                                           and rentry.ignored):
+                status = EntryStatus.IGNORED  # 忽略规则两侧判定一致(relpath 决定),短路不判定
+            else:
+                status = classify_entry(lentry, rentry, opt, left_root, right_root, token,
+                                        ignore_codepage=ignore_codepage)
             name = rel.rsplit("/", 1)[-1]
             is_dir = (lentry or rentry).is_dir
             rows.append(AlignedRow(rel, name, is_dir, status, lentry, rentry))
@@ -208,8 +214,10 @@ class FolderScanner:
                 stats.left_only += 1
             elif status is EntryStatus.RIGHT_ONLY:
                 stats.right_only += 1
+            elif status is EntryStatus.IGNORED:
+                stats.ignored += 1
             else:
-                stats.errors += 1
+                stats.errors += 1  # ERROR 兜底:新状态必须显式分流,不得静默计入错误
 
         _mark_diff_below(rows)
         return FolderDiffResult(rows=rows, stats=stats,
