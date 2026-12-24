@@ -35,8 +35,9 @@ from ..core.hexdiff import diff_hex
 from ..core.image import AlignMode, diff_images
 from ..core.rules.ruleset import BUILT_IN, RuleSet
 from ..core.scan.scanner import FolderScanner
+from ..core.sync import SyncAction
 from ..core.table import TableDiffResult, align_tables, parse_table
-from ..core.types import CompareMode, CompareOptions, DiffOptions
+from ..core.types import CompareMode, CompareOptions, DiffOptions, EntryStatus
 from .app_icon import build_icon
 from .find_bar import FindBar
 from .help_dialogs import ShortcutSheetDialog
@@ -222,6 +223,12 @@ class MainWindow(QMainWindow):
             ))
             # 四期 T7 下钻路由:图片扩展名命中 → IMAGE 会话直建(扩展现有入口)
             view.openImageCompare.connect(lambda lp, rp: self._create_image_session(lp, rp))
+            # 五期任务行级操作:右键复制 → SyncDialog 仅注入行预演;右键忽略 →
+            # 会话级改 rules 快照 / 用户级落 QSettings,均重扫刷新
+            view.copyRowsRequested.connect(
+                lambda rows, d, v=view: self._run_sync(v, SyncAction(d, "copy"), rows=rows))
+            view.ignoreRowsRequested.connect(
+                lambda rows, lv, v=view: self._ignore_rows(v, rows, lv))
             view._confirm_rescan = False  # 拖放重设根目录才需要确认,初始无需
         if isinstance(view, TextCompareSession):
             view.set_drop_handler(lambda side, path, v=view: self._on_text_side_dropped(v, side, path))
@@ -892,16 +899,20 @@ class MainWindow(QMainWindow):
             cur.filter_state = (same, diff, lo, ro)
 
     def _open_sync_dialog(self, key: str) -> None:
-        """同步(phase5 T2):当前 FolderSession → SyncDialog 预演/执行。
-
-        对话框关闭后:apply 已启动过(executed,含完成/失败/取消)→ 直接触发重扫
-        (FolderSession.reload:恢复展开/选中态;申报选择「直接 rerun」而非仅提示 F5)。
-        """
+        """同步(phase5 T2):当前 FolderSession → SyncDialog 预演/执行(全量行)。"""
         cur = self._current_session()
         if not isinstance(cur, FolderSession):
             return
         action = next(a for k, _label, a in SYNC_MENU_ITEMS if k == key)
-        dlg = SyncDialog(cur, action, parent=self)
+        self._run_sync(cur, action)
+
+    def _run_sync(self, cur: FolderSession, action: SyncAction, rows=None) -> None:
+        """SyncDialog 预演/执行(菜单全量入口与右键行级子集共用)。
+
+        对话框关闭后:apply 已启动过(executed,含完成/失败/取消)→ 直接触发重扫
+        (FolderSession.reload:恢复展开/选中态;申报选择「直接 rerun」而非仅提示 F5)。
+        """
+        dlg = SyncDialog(cur, action, parent=self, rows=rows)
         if dlg._invalid:
             # 构造期 plan_sync ValueError:错误框已在 _replan 内弹出;Qt 语义 exec
             # 无论此前 reject 都会 show,故此处须显式跳过模态并清理
@@ -910,6 +921,38 @@ class MainWindow(QMainWindow):
         dlg.exec()
         if dlg.executed:
             cur.reload("both")
+
+    def _ignore_rows(self, session: FolderSession, rows, level: str) -> None:
+        """右键加入忽略列表(五期任务)。
+
+        会话级:改本会话 rules 快照(F5 沿用,不影响其他会话);用户级:追加落
+        QSettings(选项对话框同键 = 管理面,可查看/移除),当前会话经
+        _folder_rules 读入,之后新建的文件夹会话自动生效。两者均立即重扫刷新。
+        glob 用 relpath 原样(双端锚定精确命中;空格路径与空格分隔存储冲突,
+        与选项对话框同一约束)。
+        """
+        files = [r.relpath for r in rows if not r.is_dir and r.status is not EntryStatus.IGNORED]
+        dirs = [r.relpath for r in rows if r.is_dir and r.status is not EntryStatus.IGNORED]
+        if not files and not dirs:
+            return
+        if level == "user":
+            opts = load_options()
+            eg = tuple(str(opts.get("folder/exclude_globs", "")).split())
+            edg = tuple(str(opts.get("folder/exclude_dir_globs", "")).split())
+            eg += tuple(dict.fromkeys(files))
+            edg += tuple(dict.fromkeys(dirs))
+            st = _settings()
+            st.setValue("folder/exclude_globs", " ".join(eg))
+            st.setValue("folder/exclude_dir_globs", " ".join(edg))
+            st.sync()
+            session.rules = self._folder_rules(load_options())
+        else:
+            session.rules = dc_replace(
+                session.rules,
+                exclude_globs=session.rules.exclude_globs + tuple(files),
+                exclude_dir_globs=session.rules.exclude_dir_globs + tuple(dirs),
+            )
+        session.rerunRequested.emit()
 
     def _next_diff(self) -> None:
         cur = self._current_session()

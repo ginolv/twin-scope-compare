@@ -100,7 +100,7 @@ def test_sync_action_opens_dialog_and_rescans(qapp, monkeypatch, tmp_path):
     created = []
 
     class _StubDlg:
-        def __init__(self, sess, action, parent=None):
+        def __init__(self, sess, action, parent=None, rows=None):
             self.session, self.action, self.executed = sess, action, True
             self._invalid = False  # 主窗按 _invalid 门控 exec(契约属性)
             created.append(self)
@@ -384,3 +384,131 @@ def test_close_during_run_requests_cancel_only(qapp, monkeypatch, tmp_path):
     wait_until(lambda: "已取消" in dlg.result_label.text(), qapp)
     dlg.reject()  # 结束后关闭放行
     assert rejected == [True]
+
+
+# ---- 五期任务:右键行级复制(SyncDialog rows 注入子集) ----
+
+def test_rows_injected_subset_preview(qapp, tmp_path):
+    """rows 注入 → 预演仅含注入行;不传 rows 仍全量(菜单入口行为不变)。"""
+    s = _mk_session(tmp_path, _sample_rows(), lfiles={"a.txt": "L"})
+    sub = _sample_rows()[:1]  # 仅 a.txt(LEFT_ONLY)
+    dlg = sd.SyncDialog(s, SyncAction("to_right", "copy"), rows=sub)
+    assert [os.path.basename(op.dst) for op in dlg.plan.ops] == ["a.txt"]
+    assert dlg.tree.topLevelItemCount() == 1
+    full = sd.SyncDialog(s, SyncAction("to_right", "copy"))  # 对照:全量含 a + c
+    assert full.tree.topLevelItemCount() == 2
+
+
+def test_rows_injected_subset_execute_with_backup(qapp, tmp_path):
+    """注入单行 c.txt + backup 策略 → 仅该行执行:c 覆盖前备份 .bak 可回退,
+    a.txt(未注入)不受影响。"""
+    s = _mk_session(tmp_path, _sample_rows(),
+                    lfiles={"a.txt": "L", "c.txt": "Lc"}, rfiles={"c.txt": "Rc"})
+    sub = [r for r in _sample_rows() if r.relpath == "c.txt"]
+    dlg = sd.SyncDialog(s, SyncAction("to_right", "copy"), rows=sub)
+    dlg.strategy_combo.setCurrentIndex(dlg.strategy_combo.findData("backup"))
+    assert dlg.tree.topLevelItemCount() == 2  # c.bak + c(a.txt 不进预演)
+    dlg.run_btn.click()
+    rp = tmp_path / "r"
+    wait_until(lambda: "完成" in dlg.result_label.text(), qapp)
+    assert (rp / "c.txt").read_text(encoding="utf-8") == "Lc"
+    assert (rp / "c.txt.bak").read_text(encoding="utf-8") == "Rc"  # 覆盖前备份
+    assert not (rp / "a.txt").exists()
+
+
+# ---- 五期任务:主窗接线(右键复制 → _run_sync;右键忽略两级) ----
+
+def _stub_dlg(monkeypatch, created):
+    class _StubDlg:
+        def __init__(self, sess, action, parent=None, rows=None):
+            self.session, self.action, self.rows = sess, action, rows
+            self.executed = True
+            self._invalid = False
+            created.append(self)
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(mw, "SyncDialog", _StubDlg)
+
+
+def _mw_folder_session(qapp, monkeypatch, tmp_path):
+    w = make_mw(qapp, monkeypatch)
+    lp = tmp_path / "l"
+    rp = tmp_path / "r"
+    write_tree(lp, {"keep.txt": "1"})
+    write_tree(rp, {"keep.txt": "1"})
+    w._create_folder_session(str(lp), str(rp))
+    return w, w._sessions[0]
+
+
+def test_context_copy_passes_rows_and_rescans(qapp, monkeypatch, tmp_path):
+    """FolderSession.copyRowsRequested → _run_sync 注入行子集;executed → 重扫。"""
+    w, session = _mw_folder_session(qapp, monkeypatch, tmp_path)
+    created: list = []
+    _stub_dlg(monkeypatch, created)
+    reloads: list[str] = []
+    monkeypatch.setattr(session, "reload", lambda side="both": reloads.append(side))
+    rows = _sample_rows()[:2]
+    session.copyRowsRequested.emit(rows, "to_right")
+    assert len(created) == 1
+    assert created[0].rows == rows  # 子集透传(非全量)
+    assert (created[0].action.direction, created[0].action.mode) == ("to_right", "copy")
+    assert reloads == ["both"]
+
+
+def test_ignore_rows_session_level(qapp, monkeypatch, tmp_path):
+    """会话级:只改本会话 rules 快照 + 重扫;不落用户级 QSettings。"""
+    w, session = _mw_folder_session(qapp, monkeypatch, tmp_path)
+    reruns: list = []
+    session.rerunRequested.connect(lambda: reruns.append(1))
+    rows = [
+        AlignedRow("a.log", "a.log", False, EntryStatus.DIFFERENT,
+                   _vfs("a.log"), _vfs("a.log")),
+        AlignedRow("build", "build", True, EntryStatus.LEFT_ONLY, _vfs("build", True), None),
+    ]
+    session.ignoreRowsRequested.emit(rows, "session")
+    assert session.rules.exclude_globs == ("a.log",)
+    assert session.rules.exclude_dir_globs == ("build",)
+    assert reruns == [1]
+    opts = mw.load_options()
+    assert opts["folder/exclude_globs"] == ""
+    assert opts["folder/exclude_dir_globs"] == ""
+
+
+def test_ignore_rows_user_level_persists_to_new_sessions(qapp, monkeypatch, tmp_path):
+    """用户级:落 QSettings + 当前会话即时生效;之后新建会话快照仍有效。"""
+    w, session = _mw_folder_session(qapp, monkeypatch, tmp_path)
+    reruns: list = []
+    session.rerunRequested.connect(lambda: reruns.append(1))
+    rows = [
+        AlignedRow("a.log", "a.log", False, EntryStatus.DIFFERENT,
+                   _vfs("a.log"), _vfs("a.log")),
+        AlignedRow("build", "build", True, EntryStatus.LEFT_ONLY, _vfs("build", True), None),
+    ]
+    session.ignoreRowsRequested.emit(rows, "user")
+    opts = mw.load_options()
+    assert opts["folder/exclude_globs"] == "a.log"
+    assert opts["folder/exclude_dir_globs"] == "build"
+    assert session.rules.exclude_globs == ("a.log",)  # 当前会话即时生效
+    assert reruns == [1]
+    lp2 = tmp_path / "l2"
+    rp2 = tmp_path / "r2"
+    write_tree(lp2, {"x.txt": "1"})
+    write_tree(rp2, {"x.txt": "1"})
+    w._create_folder_session(str(lp2), str(rp2))
+    s2 = w._sessions[1]
+    assert s2.rules.exclude_globs == ("a.log",)  # 新会话快照读到用户级
+    assert s2.rules.exclude_dir_globs == ("build",)
+
+
+def test_ignore_rows_ignored_rows_noop(qapp, monkeypatch, tmp_path):
+    """全 IGNORED 行组:不可再忽略 → 不改 rules、不重扫。"""
+    w, session = _mw_folder_session(qapp, monkeypatch, tmp_path)
+    reruns: list = []
+    session.rerunRequested.connect(lambda: reruns.append(1))
+    ig = AlignedRow("a.log", "a.log", False, EntryStatus.IGNORED,
+                    _vfs("a.log"), _vfs("a.log"))
+    session.ignoreRowsRequested.emit([ig], "session")
+    assert reruns == []
+    assert session.rules.exclude_globs == ()

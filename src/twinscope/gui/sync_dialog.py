@@ -98,10 +98,13 @@ NO_BACKUP_TEXT = "孤儿文件将被删除(无备份)"
 class SyncDialog(QDialog):
     """模态同步对话框:顶部摘要 + 覆盖策略 + 预演清单 → 执行(进度/取消)→ 汇总。"""
 
-    def __init__(self, session, action: SyncAction, parent=None) -> None:
+    def __init__(self, session, action: SyncAction, parent=None, rows=None) -> None:
         super().__init__(parent)
         self._session = session
         self._action = action
+        # 行级注入(五期任务右键复制):None=全量(菜单入口);列表=右键选中行子集,
+        # 预演/执行只处理这些行(IGNORED 行在视图层已被 allowed_copy_directions 拦截)
+        self._rows_override = list(rows) if rows is not None else None
         self._plan: SyncPlan | None = None
         self._worker = None
         self._running = False
@@ -179,13 +182,16 @@ class SyncDialog(QDialog):
     # ---- 预演 ----
     def _payload(self) -> tuple[str, str, list]:
         """会话 → (left_root, right_root, rows);行来自 FolderSession 扫描结果
-        (FolderDiffModel.result),根目录取会话实时值(缺省回退结果快照)。"""
+        (FolderDiffModel.result),根目录取会话实时值(缺省回退结果快照)。
+        构造传入 rows 时优先用注入子集(五期右键行级复制,不重取全量)。"""
         result = None
         fv = getattr(self._session, "folder_view", None)
         model = fv.model() if fv is not None else None
         result = getattr(model, "result", None)
         left = getattr(self._session, "left_root", "") or (result.left_root if result else "")
         right = getattr(self._session, "right_root", "") or (result.right_root if result else "")
+        if self._rows_override is not None:
+            return left, right, self._rows_override
         rows = list(result.rows) if result is not None else []
         return left, right, rows
 
