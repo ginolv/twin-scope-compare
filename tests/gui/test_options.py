@@ -201,42 +201,76 @@ def test_folder_page_include_subdirs_and_codepage(qapp):
 
 
 # ---- 五期任务:忽略黑名单(用户级 glob 两键 + 显隐开关,均为即时广播面) ----
+# 五期优化:两键 UI 由空格分隔文本框改为列表控件逐条管理(GlobListEdit CRUD)
 
 def test_folder_page_exclude_globs_roundtrip(qapp):
-    """忽略黑名单两 QLineEdit:构造注入 + 编辑写回往返 + 显隐开关默认不勾。"""
+    """忽略黑名单两列表:构造注入回填 + CRUD 写回往返 + 显隐开关默认不勾。"""
     opts = dict(DEFAULTS)
     opts["folder/exclude_globs"] = "*.log build"
     opts["folder/exclude_dir_globs"] = "vendor"
     dlg = OptionsDialog(opts)
-    assert dlg.ed_exclude_globs.text() == "*.log build"
-    assert dlg.ed_exclude_dir_globs.text() == "vendor"
+    assert dlg.lst_exclude_globs.values() == ["*.log", "build"]
+    assert dlg.lst_exclude_dir_globs.values() == ["vendor"]
     assert dlg.chk_show_ignored.isChecked() is False
-    dlg.ed_exclude_globs.setText("*.log *.tmp")
-    dlg.ed_exclude_dir_globs.setText("vendor target")
+    dlg.lst_exclude_globs.ed_new.setText("*.tmp")
+    dlg.lst_exclude_globs._add()
+    dlg.lst_exclude_dir_globs.ed_new.setText("target")
+    dlg.lst_exclude_dir_globs._add()
     dlg.chk_show_ignored.setChecked(True)
-    assert dlg.result_options()["folder/exclude_globs"] == "*.log *.tmp"
+    assert dlg.result_options()["folder/exclude_globs"] == "*.log build *.tmp"
     assert dlg.result_options()["folder/exclude_dir_globs"] == "vendor target"
     assert dlg.result_options()["folder/show_ignored"] is True
 
 
 def test_folder_page_exclude_keys_emit_preview(qapp):
-    """三新键属即时广播面(显示开关即时渲染;globs 即时更新会话规则)。"""
+    """三新键属即时广播面(增/删/改任意变更即时更新会话规则;开关即时渲染)。"""
     calls = []
     dlg = OptionsDialog(dict(DEFAULTS), on_preview=lambda o: calls.append(o))
-    dlg.ed_exclude_globs.setText("*.log")
+    dlg.lst_exclude_globs.ed_new.setText("*.log")
+    dlg.lst_exclude_globs._add()
     assert calls and calls[-1]["folder/exclude_globs"] == "*.log"
-    dlg.ed_exclude_dir_globs.setText("build")
+    dlg.lst_exclude_dir_globs.ed_new.setText("build")
+    dlg.lst_exclude_dir_globs._add()
     assert calls[-1]["folder/exclude_dir_globs"] == "build"
+    dlg.lst_exclude_globs.lst.item(0).setText("*.tmp")  # 双击内联改名同面
+    assert calls[-1]["folder/exclude_globs"] == "*.tmp"
+    dlg.lst_exclude_globs.lst.item(0).setSelected(True)
+    dlg.lst_exclude_globs._remove_selected()
+    assert calls[-1]["folder/exclude_globs"] == ""
     dlg.chk_show_ignored.setChecked(True)
     assert calls[-1]["folder/show_ignored"] is True
+
+
+def test_folder_globs_list_crud_rules(qapp):
+    """列表管理规则:空白/重复添加忽略且不误发预览;无选中删除零变更。"""
+    calls = []
+    dlg = OptionsDialog(dict(DEFAULTS), on_preview=lambda o: calls.append(o))
+    g = dlg.lst_exclude_globs
+    g.ed_new.setText("  ")  # 空白
+    g._add()
+    assert g.values() == [] and calls == []
+    g.ed_new.setText("*.log")
+    g._add()
+    g.ed_new.setText("*.log")  # 重复
+    g._add()
+    assert g.values() == ["*.log"]
+    assert len([c for c in calls if "folder/exclude_globs" in c]) == 1
+    g.lst.clearSelection()
+    g._remove_selected()  # 无选中零变更
+    assert g.values() == ["*.log"]
+    assert g.ed_new.text() == ""  # 输入行添加后清空(含重复路径)
 
 
 def test_folder_exclude_keys_persist_and_roundtrip(qapp, tmp_path, monkeypatch):
     _fresh_settings(tmp_path, monkeypatch)
     w = mw.MainWindow()
     dlg = OptionsDialog(dict(DEFAULTS), on_preview=w._apply_options)
-    dlg.ed_exclude_globs.setText("*.log *.tmp")
-    dlg.ed_exclude_dir_globs.setText("build vendor")
+    for attr, pats in (("lst_exclude_globs", ("*.log", "*.tmp")),
+                       ("lst_exclude_dir_globs", ("build", "vendor"))):
+        for p in pats:
+            wdg = getattr(dlg, attr)
+            wdg.ed_new.setText(p)
+            wdg._add()
     dlg.chk_show_ignored.setChecked(True)
     dlg.accept()
     opts = mw.load_options()
@@ -244,6 +278,8 @@ def test_folder_exclude_keys_persist_and_roundtrip(qapp, tmp_path, monkeypatch):
     assert opts["folder/exclude_dir_globs"] == "build vendor"
     assert opts["folder/show_ignored"] is True
     dlg2 = OptionsDialog(mw.load_options(), on_preview=w._apply_options)
+    assert dlg2.lst_exclude_globs.values() == ["*.log", "*.tmp"]
+    assert dlg2.lst_exclude_dir_globs.values() == ["build", "vendor"]
     assert dlg2.chk_show_ignored.isChecked() is True
 
 
@@ -301,7 +337,8 @@ def test_apply_options_updates_folder_session_rules(qapp, tmp_path, monkeypatch)
     session = w._sessions[0]
     assert session.rules.exclude_globs == ()
     dlg = OptionsDialog(dict(DEFAULTS), on_preview=w._apply_options)
-    dlg.ed_exclude_globs.setText("*.log")
+    dlg.lst_exclude_globs.ed_new.setText("*.log")
+    dlg.lst_exclude_globs._add()
     assert session.rules.exclude_globs == ("*.log",)  # 预览即更新
     dlg.reject()
     assert session.rules.exclude_globs == ()  # 回滚恢复

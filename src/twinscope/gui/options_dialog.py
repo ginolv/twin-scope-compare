@@ -7,8 +7,9 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QColorDialog,
     QComboBox,
@@ -288,6 +289,73 @@ class ColorRolePage(QWidget):
             QColor(self.effective_value(self._current)), self, "选择颜色")
         if c.isValid():  # 用户取消 → 非法 → 零变更
             self.editor.setText(c.name())
+
+
+class GlobListEdit(QGroupBox):
+    """忽略样式列表管理(五期优化):一行一样式,支持增/删/改。
+
+    增:输入行 + 「添加」(回车同;空白/重复忽略);删:选中项 + 「删除」
+    (多选,Delete 键同);改:双击条目内联编辑。任何变更经 ``on_change``
+    (空格连接串)上报,沿选项即时预览面写回 QSettings —— 存储格式不变,
+    与右键「用户级别」写入面及主窗 _folder_rules 读取面完全兼容。
+    """
+
+    def __init__(self, title: str, values, on_change, parent=None) -> None:
+        super().__init__(title, parent)
+        self._on_change = on_change
+        self._loading = False  # 程序化重建条目期间抑制 itemChanged 上报
+        v = QVBoxLayout(self)
+        self.lst = QListWidget(self)
+        self.lst.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked)
+        self.lst.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.lst.itemChanged.connect(lambda _it: self._emit())
+        v.addWidget(self.lst)
+        row = QHBoxLayout()
+        self.ed_new = QLineEdit(self)
+        self.ed_new.setPlaceholderText("新样式,如 *.log 或 build")
+        self.ed_new.returnPressed.connect(self._add)
+        row.addWidget(self.ed_new, 1)
+        btn_add = QPushButton("添加", self)
+        btn_add.clicked.connect(self._add)
+        row.addWidget(btn_add)
+        btn_del = QPushButton("删除", self)
+        btn_del.clicked.connect(self._remove_selected)
+        row.addWidget(btn_del)
+        v.addLayout(row)
+        del_sc = QShortcut(QKeySequence(Qt.Key.Key_Delete), self.lst)
+        del_sc.activated.connect(self._remove_selected)
+        self.set_values(values)
+
+    def values(self) -> list[str]:
+        return [self.lst.item(i).text() for i in range(self.lst.count())]
+
+    def set_values(self, vals) -> None:
+        """重建条目(构造回填;不发 on_change——初始化不属于用户变更)。"""
+        self._loading = True
+        self.lst.clear()
+        for s in vals:
+            QListWidgetItem(str(s), self.lst)
+        self._loading = False
+
+    def _add(self) -> None:
+        text = self.ed_new.text().strip()
+        self.ed_new.clear()
+        if not text or text in self.values():
+            return
+        QListWidgetItem(text, self.lst)
+        self.lst.scrollToBottom()
+        self._emit()
+
+    def _remove_selected(self) -> None:
+        if not self.lst.selectedItems():
+            return
+        for it in self.lst.selectedItems():
+            self.lst.takeItem(self.lst.row(it))
+        self._emit()
+
+    def _emit(self) -> None:
+        if not self._loading:
+            self._on_change(" ".join(self.values()))
 
 
 class OptionsDialog(QDialog):
@@ -603,8 +671,9 @@ class OptionsDialog(QDialog):
         lay.addWidget(self.chk_subdirs)
         lay.addWidget(self.chk_codepage)
         # 五期任务:忽略黑名单管理面(用户级持久化;会话级忽略仅在会话内存,不经此)
+        # 五期优化:空格分隔文本框 → 列表控件逐条管理(增/删/改,见 GlobListEdit)
         note = QLabel(
-            "忽略规则用 glob 通配符(* 任意段、** 跨目录、? 单字符),以空格分隔:"
+            "忽略规则用 glob 通配符(* 任意段、** 跨目录、? 单字符),一行一样式:"
             "文件样式匹配相对路径,目录样式匹配目录路径或目录名。"
             "命中项标为「已忽略」——不参与比较判定与同步;右键菜单"
             "「添加至忽略列表(用户级别)」写入的条目也在此管理。"
@@ -613,18 +682,14 @@ class OptionsDialog(QDialog):
         note.setWordWrap(True)
         lay.addWidget(note)
         for label_text, attr, key in (
-            ("忽略文件样式", "ed_exclude_globs", "folder/exclude_globs"),
-            ("忽略目录样式", "ed_exclude_dir_globs", "folder/exclude_dir_globs"),
+            ("忽略文件样式", "lst_exclude_globs", "folder/exclude_globs"),
+            ("忽略目录样式", "lst_exclude_dir_globs", "folder/exclude_dir_globs"),
         ):
-            row = QHBoxLayout()
-            row.addWidget(QLabel(label_text))
-            edit = QLineEdit(str(self._options[key]))
-            setattr(self, attr, edit)
-            row.addWidget(edit, 1)
-            lay.addLayout(row)
-            # 初始化先于连线(与 filetypes 页同款);编辑即时预览(更新会话规则)
-            edit.textChanged.connect(
-                lambda text, k=key: self._set(k, str(text), preview=True))
+            w = GlobListEdit(
+                label_text, str(self._options[key]).split(),
+                on_change=lambda text, k=key: self._set(k, str(text), preview=True))
+            setattr(self, attr, w)
+            lay.addWidget(w)
         self.chk_show_ignored = QCheckBox("显示已忽略项")
         self.chk_show_ignored.setChecked(bool(self._options["folder/show_ignored"]))
         self.chk_show_ignored.toggled.connect(
