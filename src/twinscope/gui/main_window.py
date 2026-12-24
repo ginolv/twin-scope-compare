@@ -1,17 +1,24 @@
 """主窗口:多标签会话工作区(Tab)+ 大卡首页 + 菜单/工具栏(一期规格 §3)。"""
 from __future__ import annotations
 
+import importlib.metadata
 import os
+import re
 import sys
+import tempfile
 
-from PySide6.QtCore import QSettings, Qt
-from PySide6.QtGui import QAction
+from PySide6.QtCore import QSettings, Qt, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QInputDialog,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
+    QPlainTextEdit,
     QStackedWidget,
     QTabWidget,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -20,7 +27,7 @@ from ..app.image_loader import load_image_array
 from ..app.launch_args import LaunchError, LaunchRequest, parse_launch_args
 from ..app.loader import load_text_side
 from ..app.orchestrator import Worker
-from ..app.scratch import new_scratch_side
+from ..app.scratch import new_scratch_side, scratch_base
 from ..core.diff.engine import compare
 from ..core.diff.triple import diff_triple
 from ..core.hexdiff import diff_hex
@@ -31,6 +38,7 @@ from ..core.table import TableDiffResult, align_tables, parse_table
 from ..core.types import CompareMode, CompareOptions, DiffOptions
 from .app_icon import build_icon
 from .find_bar import FindBar
+from .help_dialogs import ShortcutSheetDialog
 from .home import HomeWidget
 from .icons import action_icon, card_icon
 from .image_view import ImageSessionView
@@ -187,17 +195,19 @@ class MainWindow(QMainWindow):
         self._update_action_context()
         return idx
 
-    def _close_session(self, index: int) -> None:
+    def _close_session(self, index: int) -> bool:
+        """关闭标签(脏三选确认);返回是否已关闭(全部关闭据此中断连环弹窗)。"""
         w = self.tabs.widget(index)
         if isinstance(w, SessionView):
             if getattr(w, "is_dirty", False) and not self._confirm_discard(w):
-                return  # 未保存修改且用户取消 → 不关闭
+                return False  # 未保存修改且用户取消 → 不关闭
             w.cleanup()
             self._sessions.remove(w)
         self.tabs.removeTab(index)
         if not self._sessions:
             self.stack.setCurrentWidget(self.home)
         self._update_action_context()
+        return True
 
     def _wire_session(self, view: SessionView) -> None:
         view.statusMessage.connect(lambda m: self.statusBar().showMessage(m))
@@ -260,7 +270,41 @@ class MainWindow(QMainWindow):
         for g, act in self._group_actions.items():
             act.setEnabled(is_hex)
             act.setChecked(is_hex and cur.hex_view.grid.group == g)
-        self.act_hex_find.setEnabled(is_hex)  # 查找…(修复轮):与分组动作同款 HEX 门控
+        # 查找/替换(五期菜单细化):hex 与文本会话启用——hex 走视图内查找对话框
+        # (编辑菜单入口与视图内 Ctrl+F 同 prompt_find 漏斗),文本走底部查找栏;
+        # 替换仅编辑器路由(富视图只读)
+        rich = isinstance(cur, TextCompareSession) and cur.text_view is not None
+        editor = isinstance(cur, TextCompareSession) and cur.editor_view is not None
+        self.act_find.setEnabled(is_hex or rich or editor)
+        self.act_replace.setEnabled(editor)
+        # 撤销/剪贴板族/全选(五期菜单细化 Step 3):编辑器路由会话启用(浏览态
+        # blank/clipboard 侧本就可编辑,比 act_save 的 editing 门控宽);复制放宽到
+        # 富视图(只读选区复制);转到 = hex / 富视图 / 编辑器。动作禁用时快捷键
+        # 不拦截 → 焦点控件(如 find_bar 输入框)仍吃原生按键
+        self.act_undo.setEnabled(editor)
+        self.act_redo.setEnabled(editor)
+        self.act_cut.setEnabled(editor)
+        self.act_paste.setEnabled(editor)
+        self.act_select_all.setEnabled(editor)
+        self.act_copy.setEnabled(editor or rich)
+        self.act_goto.setEnabled(is_hex or rich or editor)
+        # 交换左右窗格(五期菜单细化 Step 4):Folder(无待确认拖放换根)/文本
+        # (非编辑非脏)/Hex/Table/Image(有比较参数)启用;Triple 禁用
+        if isinstance(cur, FolderSession):
+            can_swap = cur._pending_root is None
+        elif isinstance(cur, TextCompareSession):
+            can_swap = not cur.is_editing and not cur.is_dirty
+        elif isinstance(cur, (HexSession, TableSession, ImageSessionView)):
+            can_swap = cur.params is not None
+        else:
+            can_swap = False
+        self.act_swap.setEnabled(can_swap)
+        # 窗口组(五期菜单细化 Step 5):关闭随标签数,循环切换需 ≥2 个标签
+        n_tabs = self.tabs.count()
+        self.act_close_tab.setEnabled(n_tabs > 0)
+        self.act_close_all.setEnabled(n_tabs > 0)
+        self.act_next_tab.setEnabled(n_tabs > 1)
+        self.act_prev_tab.setEnabled(n_tabs > 1)
 
     def _set_group_current(self, group: int) -> None:
         """分组切换(phase3 T3 增补①):HEX 会话 → HexCompareView.set_group。"""
@@ -269,15 +313,164 @@ class MainWindow(QMainWindow):
             cur.hex_view.set_group(group)
         self._update_action_context()  # 勾选态同步
 
-    def _hex_find_current(self) -> None:
-        """hex 查找入口(修复轮):当前 HEX 会话 → HexCompareView 查找对话框。
+    def _find_menu_open(self) -> None:
+        """编辑菜单「查找…」:HEX 会话 → 视图内查找对话框;文本会话 → 底部查找栏。
 
-        与视图 Ctrl+F 同一漏斗(prompt_find):确认后 find_next(query, is_hex),
-        F3/Shift+F3 循环语义不变。
+        与既有快捷键同一漏斗(hex prompt_find / _find_open),门控见
+        _update_action_context(hex 或文本会话启用)。
         """
         cur = self._current_session()
         if isinstance(cur, HexSession):
             cur.hex_view.prompt_find()
+            return
+        self._find_open(False)
+
+    # ---- 编辑路由(五期菜单细化 Step 3):撤销/剪贴板族/全选/转到… ----
+    def _edit_focus_widget(self):
+        """当前聚焦的文本控件(编辑器/查找栏/地址条输入框);非文本控件 → None。
+
+        撤销外的剪贴板槽先经此分派:焦点在 find_bar 等输入框时按原生控件行为,
+        不误路由到会话视图。
+        """
+        fw = QApplication.focusWidget()
+        return fw if isinstance(fw, (QPlainTextEdit, QTextEdit, QLineEdit)) else None
+
+    def _edit_undo(self) -> None:
+        """撤销/重作:编辑器路由会话的焦点侧编辑器(富视图只读,动作禁用)。"""
+        cur = self._current_session()
+        if isinstance(cur, TextCompareSession) and cur.editor_view is not None:
+            cur.editor_view.focused_editor().undo()
+
+    def _edit_redo(self) -> None:
+        cur = self._current_session()
+        if isinstance(cur, TextCompareSession) and cur.editor_view is not None:
+            cur.editor_view.focused_editor().redo()
+
+    def _edit_clipboard(self, op: str) -> None:
+        """剪切/粘贴:仅作用于焦点文本控件的原生槽,无文本焦点不动作。"""
+        fw = self._edit_focus_widget()
+        if fw is not None:
+            getattr(fw, op)()
+
+    def _edit_copy(self) -> None:
+        """复制:焦点文本控件 → 原生 copy;否则当前会话视图选区复制(富视图/三栏)。"""
+        fw = self._edit_focus_widget()
+        if fw is not None:
+            fw.copy()
+            return
+        cur = self._current_session()
+        if cur is not None and hasattr(cur, "copy_selection"):
+            text = cur.copy_selection()
+            if text:
+                QApplication.clipboard().setText(text)
+
+    def _edit_select_all(self) -> None:
+        """全选:焦点文本控件原生槽;无文本焦点不动作。"""
+        fw = self._edit_focus_widget()
+        if fw is not None:
+            fw.selectAll()
+
+    def _goto_current(self) -> None:
+        """转到…(Ctrl+G 统一入口):hex → 偏移对话框;富视图 → 投影行域;
+        编辑器路由 → 焦点侧行首定位。"""
+        cur = self._current_session()
+        if isinstance(cur, HexSession):
+            cur.hex_view.prompt_jump()
+            return
+        if isinstance(cur, TextCompareSession):
+            if cur.text_view is not None:
+                n = cur.text_view.left.visible_count()
+                row, ok = QInputDialog.getInt(
+                    self, "转到行", f"行号(1-{max(1, n)}):", 1, 1, max(1, n))
+                if ok:
+                    cur.text_view.goto_row(row - 1)
+            elif cur.editor_view is not None:
+                n = cur.editor_view.focused_editor().blockCount()
+                line, ok = QInputDialog.getInt(
+                    self, "转到行", f"行号(1-{max(1, n)}):", 1, 1, max(1, n))
+                if ok:
+                    cur.editor_view.jump_to_line(line)
+
+    def _swap_current(self) -> None:
+        """交换左右窗格(五期菜单细化 Step 4):按会话类型对调来源后统一 rerun。
+
+        在途 worker 走 _worker_cleanup 代数守卫,陈旧结果天然丢弃。
+        """
+        cur = self._current_session()
+        if isinstance(cur, FolderSession):
+            cur.left_root, cur.right_root = cur.right_root, cur.left_root
+        elif isinstance(cur, TextCompareSession):
+            if not cur.swap_sides():
+                return
+        elif isinstance(cur, (HexSession, TableSession)):
+            cur.params["l"], cur.params["r"] = cur.params["r"], cur.params["l"]
+        elif isinstance(cur, ImageSessionView):
+            cur.params = (cur.params[1], cur.params[0])
+        else:  # Triple 等不适用:动作禁用,双保险拦截
+            return
+        cur.rerunRequested.emit()
+
+    # ---- 窗口 / 帮助(五期菜单细化 Step 5) ----
+    def _close_current_tab(self) -> None:
+        idx = self.tabs.currentIndex()
+        if idx >= 0:
+            self._close_session(idx)
+
+    def _close_all_tabs(self) -> None:
+        # 倒序:移除不位移未关索引;脏标签确认取消 → 中断(避免连环弹窗)
+        for i in reversed(range(self.tabs.count())):
+            if not self._close_session(i):
+                break
+
+    def _cycle_tab(self, delta: int) -> None:
+        """标签循环切换(Ctrl+Tab 族);currentChanged → _update_action_context。"""
+        n = self.tabs.count()
+        if n >= 2:
+            self.tabs.setCurrentIndex((self.tabs.currentIndex() + delta) % n)
+
+    def _collect_shortcuts(self) -> list[tuple[str, str]]:
+        """快捷键表条目:菜单 QAction(带快捷键的可见项,菜单名分组)+ 视图内 QShortcut。"""
+        entries: list[tuple[str, str]] = []
+        for menu_act in self.menuBar().actions():
+            menu_name = re.sub(r"\s*\(&.\)", "", menu_act.text())  # 去 (&F) 助记符
+            for act in menu_act.menu().actions():
+                if act.text() and not act.shortcut().isEmpty():
+                    entries.append((f"{menu_name} > {act.text()}", act.shortcut().toString()))
+        for sc in self.findChildren(QShortcut):
+            entries.append(("(视图内)", sc.key().toString()))
+        return entries
+
+    def _show_shortcut_sheet(self) -> None:
+        ShortcutSheetDialog(self._collect_shortcuts(), self).exec()
+
+    def _open_config_dir(self) -> None:
+        """打开配置目录:TWINSCOPE_SETTINGS_DIR 优先;原生作用域无 ini 文件
+        (Windows 注册表)→ 状态栏降级提示,不阻塞。"""
+        d = os.environ.get("TWINSCOPE_SETTINGS_DIR")
+        if d:
+            os.makedirs(d, exist_ok=True)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(d))
+            return
+        ini = _settings().fileName()
+        if ini and os.path.isfile(ini):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(ini)))
+        else:
+            self.statusBar().showMessage(
+                "当前平台配置存于注册表等原生作用域,无目录可开"
+                "(可设环境变量 TWINSCOPE_SETTINGS_DIR 使用 ini 目录)")
+
+    def _open_scratch_dir(self) -> None:
+        """打开临时文件目录:scratch 根不存在(尚无空白侧会话)→ 系统临时目录。"""
+        base = scratch_base()
+        target = base if os.path.isdir(base) else tempfile.gettempdir()
+        QDesktopServices.openUrl(QUrl.fromLocalFile(target))
+
+    def _about(self) -> None:
+        try:
+            ver = importlib.metadata.version("twinscope")
+        except importlib.metadata.PackageNotFoundError:
+            ver = "0.1.0"
+        QMessageBox.about(self, "关于 TwinScope", f"TwinScope 双镜比对(Python 版)\n版本 {ver}")
 
     # ---- 新建会话入口(10A 收敛:三卡 = 文件夹比较/文件比较/文本比较) ----
     def _on_card(self, key: str) -> None:
@@ -416,31 +609,63 @@ class MainWindow(QMainWindow):
         act_ni.triggered.connect(lambda: self._on_card("image"))
         m_new.addAction(act_ni)
         m_file.addSeparator()
-        act_opts = QAction("选项…", self)
-        act_opts.triggered.connect(self._open_options)
-        m_file.addAction(act_opts)
         act_quit = QAction("退出", self)
+        act_quit.setShortcut("Ctrl+Q")
         act_quit.triggered.connect(self.close)
         m_file.addAction(act_quit)
 
-        m_view = self.menuBar().addMenu("视图(&V)")
-        m_theme = m_view.addMenu("主题")
-        self._theme_actions: dict[str, QAction] = {}
-        for name in THEMES:
-            act = QAction({"system": "跟随系统", "light": "浅色", "dark": "深色"}[name], self)
-            act.setCheckable(True)
-            act.triggered.connect(lambda _=False, n=name: self._set_theme(n))
-            self._theme_actions[name] = act
-            m_theme.addAction(act)
-        m_tb = m_view.addMenu("工具栏样式")
-        self._toolbar_style_actions: dict[str, QAction] = {}
-        for key, label in (("icon", "仅图标"), ("icon_text", "图标+文字"), ("text", "仅文字")):
-            act = QAction(label, self)
-            act.setCheckable(True)
-            act.triggered.connect(lambda _=False, k=key: self._set_toolbar_style(k))
-            self._toolbar_style_actions[key] = act
-            m_tb.addAction(act)
+        # 编辑菜单(五期菜单细化,WinMerge 同款结构):撤销/剪贴板族/全选作用于
+        # 编辑器路由(槽内先查焦点文本控件,防 find_bar 输入框被误路由);
+        # 查找/替换统一入口(Ctrl+F/Ctrl+H 自 QShortcut 迁入,与 hex 视图内快捷键
+        # 并存语义不变);转到… 统一 hex/文本(hex 视图内 Ctrl+G 已并入);
+        # 选项… 自文件菜单迁入(编辑菜单底部同款位)
+        m_edit = self.menuBar().addMenu("编辑(&E)")
+        self.act_undo = QAction("撤销", self)
+        self.act_undo.setShortcut("Ctrl+Z")
+        self.act_undo.triggered.connect(self._edit_undo)
+        m_edit.addAction(self.act_undo)
+        self.act_redo = QAction("重作", self)
+        self.act_redo.setShortcut("Ctrl+Y")
+        self.act_redo.triggered.connect(self._edit_redo)
+        m_edit.addAction(self.act_redo)
+        m_edit.addSeparator()
+        self.act_cut = QAction("剪切", self)
+        self.act_cut.setShortcut("Ctrl+X")
+        self.act_cut.triggered.connect(lambda: self._edit_clipboard("cut"))
+        m_edit.addAction(self.act_cut)
+        self.act_copy = QAction("复制", self)
+        self.act_copy.setShortcut("Ctrl+C")
+        self.act_copy.triggered.connect(self._edit_copy)
+        m_edit.addAction(self.act_copy)
+        self.act_paste = QAction("粘贴", self)
+        self.act_paste.setShortcut("Ctrl+V")
+        self.act_paste.triggered.connect(lambda: self._edit_clipboard("paste"))
+        m_edit.addAction(self.act_paste)
+        m_edit.addSeparator()
+        self.act_select_all = QAction("全选", self)
+        self.act_select_all.setShortcut("Ctrl+A")
+        self.act_select_all.triggered.connect(self._edit_select_all)
+        m_edit.addAction(self.act_select_all)
+        m_edit.addSeparator()
+        self.act_find = QAction("查找…", self)
+        self.act_find.setShortcut("Ctrl+F")
+        self.act_find.triggered.connect(self._find_menu_open)
+        m_edit.addAction(self.act_find)
+        self.act_replace = QAction("替换…", self)
+        self.act_replace.setShortcut("Ctrl+H")
+        self.act_replace.triggered.connect(lambda: self._find_open(True))
+        m_edit.addAction(self.act_replace)
+        self.act_goto = QAction("转到…", self)
+        self.act_goto.setShortcut("Ctrl+G")
+        self.act_goto.triggered.connect(self._goto_current)
+        m_edit.addAction(self.act_goto)
+        m_edit.addSeparator()
+        self.act_opts = QAction("选项…", self)
+        self.act_opts.setShortcut("Ctrl+,")
+        self.act_opts.triggered.connect(self._open_options)
+        m_edit.addAction(self.act_opts)
 
+        m_view = self.menuBar().addMenu("视图(&V)")
         act_reload_view = QAction("重新加载", self)
         act_reload_view.triggered.connect(lambda: self._reload_current("both"))
         m_view.addAction(act_reload_view)
@@ -466,6 +691,38 @@ class MainWindow(QMainWindow):
         self.act_collapse_all.triggered.connect(self._collapse_all_current)
         m_view.addAction(self.act_collapse_all)
 
+        # 显示开关族(五期菜单细化):即时生效 + 持久化,与选项对话框同键双入口;
+        # show_lineno 为五期新键(默认开,仅富视图/三方视图有 gutter),其余复用既有键
+        m_view.addSeparator()
+        self.act_show_ws = self._view_toggle(m_view, "显示空白字符", "appearance/show_whitespace")
+        self.act_show_lineno = self._view_toggle(m_view, "显示行号", "appearance/show_lineno")
+        self.act_show_inline = self._view_toggle(m_view, "显示行内差异", "text/show_inline")
+        self.act_wrap = self._view_toggle(m_view, "自动换行", "appearance/wrap")
+        self.act_syntax = self._view_toggle(m_view, "显示语法高亮", "appearance/syntax")
+
+        # 缩放(五期菜单细化):字号 ±2(6-48 夹紧)落盘并广播,与选项对话框字号同键
+        m_view.addSeparator()
+        m_zoom = m_view.addMenu("缩放")
+        self.act_zoom_in = QAction("放大", self)
+        self.act_zoom_in.setShortcuts(["Ctrl++", "Ctrl+="])
+        self.act_zoom_in.triggered.connect(lambda: self._zoom(2))
+        m_zoom.addAction(self.act_zoom_in)
+        self.act_zoom_out = QAction("缩小", self)
+        self.act_zoom_out.setShortcut("Ctrl+-")
+        self.act_zoom_out.triggered.connect(lambda: self._zoom(-2))
+        m_zoom.addAction(self.act_zoom_out)
+        self.act_zoom_reset = QAction("重置", self)
+        self.act_zoom_reset.setShortcut("Ctrl+0")
+        self.act_zoom_reset.triggered.connect(self._zoom_reset)
+        m_zoom.addAction(self.act_zoom_reset)
+
+        # 交换左右窗格(五期菜单细化 Step 4):按会话类型对调来源后统一 rerun
+        # (门控见 _update_action_context;Triple 不适用)
+        m_view.addSeparator()
+        self.act_swap = QAction("交换左右窗格", self)
+        self.act_swap.triggered.connect(self._swap_current)
+        m_view.addAction(self.act_swap)
+
         # 分组切换(phase3 T3 增补①):HEX 会话字节分组 1/2/4/8 → HexCompareView.set_group;
         # 仅 HEX 会话启用(_update_action_context 门控),勾选态随当前视图分组同步
         m_group = m_view.addMenu("分组")
@@ -476,13 +733,6 @@ class MainWindow(QMainWindow):
             act.triggered.connect(lambda _=False, n=g: self._set_group_current(n))
             self._group_actions[g] = act
             m_group.addAction(act)
-
-        # hex 查找入口(修复轮+评审 IA 修订):与视图 Ctrl+F 同 prompt_find 漏斗;
-        # 仅 HEX 会话启用(与分组动作同一门控位);查找属会话操作域,挂视图菜单而非新建会话
-        act_hfind = QAction("查找…", self)
-        act_hfind.triggered.connect(self._hex_find_current)
-        m_view.addAction(act_hfind)
-        self.act_hex_find = act_hfind
 
         m_filter = m_view.addMenu("过滤")
         self._filter_actions: list[QAction] = []
@@ -500,10 +750,30 @@ class MainWindow(QMainWindow):
             self._filter_actions.append(act)
             m_filter.addAction(act)
 
-        # 同步(phase5 T2):四动作×双方向 8 项;仅 FolderSession 启用
-        # (_update_action_context 门控);文案与 SyncAction 映射单一事实源
-        # SYNC_MENU_ITEMS(sync_dialog 模块),触发 → SyncDialog 预演/执行
-        m_sync = m_view.addMenu("同步")
+        # 主题/工具栏样式(五期重组:移至视图菜单尾部,WinMerge 同款位)
+        m_view.addSeparator()
+        m_theme = m_view.addMenu("主题")
+        self._theme_actions: dict[str, QAction] = {}
+        for name in THEMES:
+            act = QAction({"system": "跟随系统", "light": "浅色", "dark": "深色"}[name], self)
+            act.setCheckable(True)
+            act.triggered.connect(lambda _=False, n=name: self._set_theme(n))
+            self._theme_actions[name] = act
+            m_theme.addAction(act)
+        m_tb = m_view.addMenu("工具栏样式")
+        self._toolbar_style_actions: dict[str, QAction] = {}
+        for key, label in (("icon", "仅图标"), ("icon_text", "图标+文字"), ("text", "仅文字")):
+            act = QAction(label, self)
+            act.setCheckable(True)
+            act.triggered.connect(lambda _=False, k=key: self._set_toolbar_style(k))
+            self._toolbar_style_actions[key] = act
+            m_tb.addAction(act)
+
+        # 工具菜单(五期菜单细化):同步(phase5 T2)自视图菜单迁入——WinMerge
+        # 「合并(M)」菜单的对应位;四动作×双方向 8 项,文案与 SyncAction 映射
+        # 单一事实源 SYNC_MENU_ITEMS(sync_dialog 模块),触发 → SyncDialog 预演/执行
+        m_tools = self.menuBar().addMenu("工具(&T)")
+        m_sync = m_tools.addMenu("同步")
         self._sync_menu = m_sync
         self._sync_actions: dict[str, QAction] = {}
         for key, label, _action in SYNC_MENU_ITEMS:
@@ -511,6 +781,42 @@ class MainWindow(QMainWindow):
             act.triggered.connect(lambda _=False, k=key: self._open_sync_dialog(k))
             self._sync_actions[key] = act
             m_sync.addAction(act)
+
+        # 窗口菜单(五期菜单细化 Step 5):标签生命周期与循环切换
+        m_window = self.menuBar().addMenu("窗口(&W)")
+        self.act_close_tab = QAction("关闭标签", self)
+        self.act_close_tab.setShortcut("Ctrl+W")
+        self.act_close_tab.triggered.connect(self._close_current_tab)
+        m_window.addAction(self.act_close_tab)
+        self.act_close_all = QAction("全部关闭", self)
+        self.act_close_all.triggered.connect(self._close_all_tabs)
+        m_window.addAction(self.act_close_all)
+        m_window.addSeparator()
+        self.act_next_tab = QAction("下一个标签", self)
+        self.act_next_tab.setShortcut("Ctrl+Tab")
+        self.act_next_tab.triggered.connect(lambda: self._cycle_tab(1))
+        m_window.addAction(self.act_next_tab)
+        self.act_prev_tab = QAction("上一个标签", self)
+        self.act_prev_tab.setShortcut("Ctrl+Shift+Tab")
+        self.act_prev_tab.triggered.connect(lambda: self._cycle_tab(-1))
+        m_window.addAction(self.act_prev_tab)
+
+        # 帮助菜单(五期菜单细化 Step 5):快捷键一览/配置与临时目录/关于
+        m_help = self.menuBar().addMenu("帮助(&H)")
+        self.act_shortcuts = QAction("快捷键一览", self)
+        self.act_shortcuts.setShortcut("F1")
+        self.act_shortcuts.triggered.connect(self._show_shortcut_sheet)
+        m_help.addAction(self.act_shortcuts)
+        self.act_config_dir = QAction("打开配置目录", self)
+        self.act_config_dir.triggered.connect(self._open_config_dir)
+        m_help.addAction(self.act_config_dir)
+        self.act_scratch_dir = QAction("打开临时文件目录", self)
+        self.act_scratch_dir.triggered.connect(self._open_scratch_dir)
+        m_help.addAction(self.act_scratch_dir)
+        m_help.addSeparator()
+        self.act_about = QAction("关于", self)
+        self.act_about.triggered.connect(self._about)
+        m_help.addAction(self.act_about)
 
     def _build_toolbar(self) -> None:
         tb = self.addToolBar("主工具栏")
@@ -651,7 +957,47 @@ class MainWindow(QMainWindow):
         self._apply_toolbar_style(style)
         _settings().setValue("appearance/toolbar_style", style)
 
+    # ---- 视图菜单显示开关族 / 缩放(五期菜单细化) ----
+    def _view_toggle(self, menu, label: str, key: str) -> QAction:
+        """显示开关动作构造:勾选即持久化并重放 _apply_options(对话框同键双入口)。"""
+        act = QAction(label, self)
+        act.setCheckable(True)
+        act.toggled.connect(lambda on, k=key: self._toggle_display_option(k, on))
+        menu.addAction(act)
+        return act
+
+    def _toggle_display_option(self, key: str, on: bool) -> None:
+        """显示开关即时生效:落盘后重放 _apply_options(广播会话 + 勾选回写)。"""
+        _settings().setValue(key, bool(on))
+        self._apply_options(load_options())
+
+    def _zoom(self, step: int) -> None:
+        """缩放:字号 ±2(6-48 夹紧)落盘并广播(含首页;与选项对话框字号同键)。"""
+        o = load_options()
+        size = max(6, min(48, int(o["appearance/font_size"]) + step))
+        _settings().setValue("appearance/font_size", size)
+        self._broadcast_font(str(o["appearance/mono_font"]), size)
+
+    def _zoom_reset(self) -> None:
+        """重置缩放:字号回默认值(OPTION_DEFAULTS 同源)。"""
+        size = int(OPTION_DEFAULTS["appearance/font_size"])
+        _settings().setValue("appearance/font_size", size)
+        self._broadcast_font(
+            str(load_options()["appearance/mono_font"]), size)
+
     def _apply_options(self, opts: dict, save: bool = False) -> None:
+        # 视图菜单勾选回写(五期菜单细化):单一回显点挂本方法(启动/预览/回滚均流经);
+        # blockSignals 防程序化回显再触发 toggled 的持久化回环
+        for act, key in (
+            (self.act_show_ws, "appearance/show_whitespace"),
+            (self.act_show_lineno, "appearance/show_lineno"),
+            (self.act_show_inline, "text/show_inline"),
+            (self.act_wrap, "appearance/wrap"),
+            (self.act_syntax, "appearance/syntax"),
+        ):
+            act.blockSignals(True)
+            act.setChecked(bool(opts.get(key, OPTION_DEFAULTS[key])))
+            act.blockSignals(False)
         if "appearance/theme" in opts:
             self._set_theme(str(opts["appearance/theme"]), save=save)
         self._apply_toolbar_style(str(opts.get("appearance/toolbar_style", "icon")))
@@ -685,6 +1031,12 @@ class MainWindow(QMainWindow):
         for s in self._sessions:
             if hasattr(s, "set_tab_spaces"):
                 s.set_tab_spaces(ts)
+        # 行号开关广播(五期菜单细化):富视图/三方视图转发(set_show_lineno);
+        # Hex/Table/Image/编辑器路由会话无该方法,hasattr 守卫天然跳过
+        lineno = bool(opts.get("appearance/show_lineno", True))
+        for s in self._sessions:
+            if hasattr(s, "set_lineno_visible"):
+                s.set_lineno_visible(lineno)
         if save:
             # 颜色定制广播(四期 T5):仅确定时按 QSettings 覆盖重建 ViewColors 并套用
             # 全部开视图(颜色键在对话框预览态已落盘,读侧经 view_colors 漏斗);
@@ -706,13 +1058,16 @@ class MainWindow(QMainWindow):
 
     def _apply_display_options(self, session) -> None:
         """新会话按当前持久化选项套用显示控制(Task 6;与折叠阈值同模式)。"""
+        o = load_options()
         if hasattr(session, "set_display_options"):
-            o = load_options()
             session.set_display_options(
                 bool(o["appearance/show_whitespace"]),
                 bool(o["appearance/wrap"]),
                 int(o["appearance/tab_width"]),
             )
+        # 行号开关(五期菜单细化):新会话按持久化值重放(hasattr 同上守卫)
+        if hasattr(session, "set_lineno_visible"):
+            session.set_lineno_visible(bool(o["appearance/show_lineno"]))
 
     def _apply_inline_options(self, session) -> None:
         """新会话按当前持久化选项套用行内差异粒度/开关与 Tab 空格(四期 T7;同上模式)。"""
@@ -1408,9 +1763,7 @@ class MainWindow(QMainWindow):
         # (ShortcutOverride),焦点在编辑器外时快捷键生效;工具栏按钮为主入口
         QShortcut(QKeySequence("Ctrl+Right"), self, lambda: self._copy_to_other_side("left"))
         QShortcut(QKeySequence("Ctrl+Left"), self, lambda: self._copy_to_other_side("right"))
-        # 查找/替换(FR-03-12 子集):Ctrl+F 查找、Ctrl+H 替换(仅编辑器路由)、F3 循环
-        QShortcut(QKeySequence("Ctrl+F"), self, lambda: self._find_open(False))
-        QShortcut(QKeySequence("Ctrl+H"), self, lambda: self._find_open(True))
+        # 查找循环(FR-03-12 子集):F3/Shift+F3;Ctrl+F/Ctrl+H 已迁编辑菜单 QAction
         QShortcut(QKeySequence("F3"), self, lambda: self._find_step(True))
         QShortcut(QKeySequence("Shift+F3"), self, lambda: self._find_step(False))
 

@@ -9,6 +9,11 @@ import uuid
 _BASE = "twinscope-scratch"
 
 
+def scratch_base() -> str:
+    """scratch 根目录(帮助菜单「打开临时文件目录」入口);是否已创建由调用方判定。"""
+    return os.path.join(tempfile.gettempdir(), _BASE)
+
+
 def new_scratch_pair() -> tuple[str, str, str]:
     d = os.path.join(tempfile.gettempdir(), _BASE, f"{os.getpid()}-{uuid.uuid4().hex[:8]}")
     os.makedirs(d, exist_ok=True)

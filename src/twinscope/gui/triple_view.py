@@ -92,6 +92,11 @@ class TripleTextView(QWidget):
         for v in self.panes:
             v.set_inline_options(granularity, show)
 
+    def set_show_lineno(self, on: bool) -> None:
+        """行号开关(五期菜单细化):转发三栏(折行宽随 gutter 消失重算)。"""
+        for v in self.panes:
+            v.set_show_lineno(on)
+
     # ---- 数据 ----
     def set_result(self, result: TripleDiffResult | None) -> None:
         self._nav_pos = -1

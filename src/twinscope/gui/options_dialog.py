@@ -49,6 +49,7 @@ OPTION_DEFAULTS: dict[str, object] = {
     "appearance/syntax": True,
     "appearance/fold_threshold": 3,
     "appearance/show_whitespace": False,
+    "appearance/show_lineno": True,  # 五期菜单细化:视图菜单专属开关(对话框不收录)
     "appearance/wrap": False,
     "appearance/tab_width": 4,
     "text/ignore_whitespace": False,

@@ -181,6 +181,21 @@ class TextEditorView(SessionView):
         """最近获得键盘焦点的一侧;打开查找栏后焦点会离开编辑器,故按记录而非实时问。"""
         return self._focus_side
 
+    def focused_editor(self) -> QPlainTextEdit:
+        """焦点侧编辑器(主窗撤销/转到… 路由统一入口)。"""
+        return self._edit_of(self._focus_side)
+
+    def jump_to_line(self, line: int) -> bool:
+        """焦点侧跳转到行(1-based,越界夹取):光标定位行首并居中显示。"""
+        edit = self._edit_of(self._focus_side)
+        n = edit.blockCount()
+        if n <= 0:
+            return False
+        block = edit.document().findBlockByNumber(max(1, min(int(line), n)) - 1)
+        edit.setTextCursor(QTextCursor(block))
+        edit.centerCursor()
+        return True
+
     def _edit_of(self, side: str) -> QPlainTextEdit:
         return self.left_edit if side == "left" else self.right_edit
 

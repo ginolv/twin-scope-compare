@@ -16,6 +16,7 @@ DEFAULTS = {
     "appearance/syntax": True,
     "appearance/fold_threshold": 3,
     "appearance/show_whitespace": False,
+    "appearance/show_lineno": True,  # 五期菜单细化:视图菜单专属开关(对话框不收录)
     "appearance/wrap": False,
     "appearance/tab_width": 4,
     "text/ignore_whitespace": False,
@@ -46,7 +47,7 @@ def _fresh_settings(tmp_path, monkeypatch):
 
 
 def test_option_defaults_match_settings_keys():
-    assert OPTION_DEFAULTS == DEFAULTS  # 设置键与默认值冻结(四期 16→25 键)
+    assert OPTION_DEFAULTS == DEFAULTS  # 设置键与默认值冻结(四期 16→25 键,五期 26 键)
 
 
 def test_dialog_lists_five_categories(qapp):

@@ -49,7 +49,7 @@ def _make_session(qapp, tmp_path, monkeypatch):
 
 
 def _group_menu(w):
-    m_view = w.menuBar().actions()[1].menu()  # 视图(&V)
+    m_view = w.menuBar().actions()[2].menu()  # 视图(&V)(编辑菜单插入后为第三个)
     return next(a for a in m_view.actions() if a.text() == "分组").menu()
 
 
@@ -369,14 +369,14 @@ def test_hex_setup_dialog_instant_validation(qapp, tmp_path):
     assert dlg.left_path == str(good) and dlg.right_path == str(good)
 
 
-# ---- 查找…入口(修复轮+评审 IA 修订):视图菜单(分组之后);菜单与 Ctrl+F 同 prompt_find 漏斗 ----
+# ---- 查找…入口(五期菜单细化:迁入编辑菜单,hex 与文本会话统一查找入口) ----
 
-def _view_menu(w):
-    return w.menuBar().actions()[1].menu()  # 视图(&V)
+def _edit_menu(w):
+    return w.menuBar().actions()[1].menu()  # 编辑(&E)
 
 
 def _find_menu_action(w):
-    return next(x for x in _view_menu(w).actions() if x.text() == "查找…")
+    return next(x for x in _edit_menu(w).actions() if x.text() == "查找…")
 
 
 def _find_session(qapp, tmp_path, monkeypatch):
@@ -393,25 +393,27 @@ def _find_session(qapp, tmp_path, monkeypatch):
     return w, w._sessions[0]
 
 
-def test_menu_contains_hex_find_entry_in_view_menu(qapp):
+def test_menu_contains_find_entry_in_edit_menu(qapp):
     w = mw.MainWindow()
-    labels = [act.text() for act in _view_menu(w).actions()]
-    assert "查找…" in labels
-    assert labels.index("查找…") > labels.index("分组")  # hex 会话操作域(分组之后)
+    labels = [act.text() for act in _edit_menu(w).actions()]
+    assert "查找…" in labels and "替换…" in labels
+    assert _find_menu_action(w).shortcut().toString() == "Ctrl+F"
+    m_view = w.menuBar().actions()[2].menu()  # 视图(&V):不再有查找入口
+    assert "查找…" not in [act.text() for act in m_view.actions()]
 
 
-def test_hex_find_action_gated_to_hex_sessions(qapp, tmp_path, monkeypatch):
+def test_find_action_gated_to_hex_and_text_sessions(qapp, tmp_path, monkeypatch):
     a, b = two_files(tmp_path)
     w = mw.MainWindow()
     act = _find_menu_action(w)
     assert not act.isEnabled()  # 无会话禁用
     w._create_text_session(SideSource.file(a), SideSource.file(b), kind=SessionKind.TEXT)
-    assert not act.isEnabled()  # 文本会话禁用
+    assert act.isEnabled()  # 文本会话启用(统一查找入口)
     lp, rp = _two_bins(tmp_path)
     w._create_hex_session({"l": lp, "r": rp})
     assert act.isEnabled()  # HEX 会话启用
-    w.tabs.setCurrentIndex(0)  # 切回文本 tab → 跟随当前会话再禁用
-    assert not act.isEnabled()
+    w.tabs.setCurrentIndex(0)  # 切回文本 tab → 仍启用
+    assert act.isEnabled()
 
 
 def test_menu_hex_find_opens_dialog_and_drives_find_next(qapp, tmp_path, monkeypatch):

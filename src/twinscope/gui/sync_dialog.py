@@ -74,7 +74,7 @@ ACTION_DESC = {
     "delete_orphans": "仅删除目标侧独有的文件",
 }
 
-# 视图菜单「同步」子菜单 8 项:key → (菜单文案, SyncAction);单一事实源,主窗按此建菜单
+# 工具菜单「同步」子菜单 8 项(五期自视图菜单迁入):key → (菜单文案, SyncAction);单一事实源,主窗按此建菜单
 SYNC_MENU_ITEMS = (
     ("copy_to_right", ACTION_SHORT[("to_right", "copy")], SyncAction("to_right", "copy")),
     ("copy_to_left", ACTION_SHORT[("to_left", "copy")], SyncAction("to_left", "copy")),

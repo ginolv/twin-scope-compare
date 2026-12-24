@@ -132,6 +132,8 @@ class DiffTextView(QAbstractScrollArea):
         self._hl_colors: dict[str, str] | None = None
         # 显示控制(Task 6):默认全关 = 旧行为;布局缓存按需懒建
         self._display = DisplayOptions()
+        # 行号开关(五期菜单细化):默认开 = 旧行为(gutter 恒画);折行宽参与计算
+        self._show_lineno = True
         # 行内差异选项(四期 T7):粒度(InlineSpanCache 构造参数)+ 显示开关
         self._show_inline = True
         # 移动块/相似配对渲染标记(四期 T7;set_result 单点预计算,渲染零重复计算):
@@ -265,6 +267,19 @@ class DiffTextView(QAbstractScrollArea):
         self._relayout_scroll()
         self.viewport().update()
 
+    # ---- 行号开关(五期菜单细化):gutter 宽随开关变化,折行/绘制/文本 x 全部经 gutter_w 取值 ----
+    @property
+    def gutter_w(self) -> int:
+        """行号装订线当前宽度(开 = GUTTER_W,关 = 0)。"""
+        return self.GUTTER_W if self._show_lineno else 0
+
+    def set_show_lineno(self, on: bool) -> None:
+        """行号显隐;折行文本区宽随 gutter 消失而变宽,必须整布局缓存失效并重排。"""
+        self._show_lineno = bool(on)
+        self._invalidate_layout()
+        self._relayout_scroll()
+        self.viewport().update()
+
     def set_inline_options(self, granularity: str, show: bool) -> None:
         """行内差异选项(四期 T7):换粒度重建 span 缓存并重绘;show=False 不画行内背景。
 
@@ -329,7 +344,7 @@ class DiffTextView(QAbstractScrollArea):
             mark = ("↵¶" if cr_end else "¶") if d.show_ws else ""
             e, starts = expand_map(text, d.tab_w, d.show_ws, mark)
             if d.wrap:
-                w = max(1, self.viewport().width() - self.GUTTER_W - 6)
+                w = max(1, self.viewport().width() - self.gutter_w - 6)
                 lay = (e, starts, _wrap_breaks(e, w, self._metrics))
             else:
                 lay = (e, starts, [0, len(e)])
@@ -747,16 +762,18 @@ class DiffTextView(QAbstractScrollArea):
                                 else c.hunk_left if kind == "left" else c.hunk_right)
             if row_bg is not None:
                 p.fillRect(0, y, self.viewport().width(), lh, row_bg)
-            p.fillRect(0, y, self.GUTTER_W, lh, QColor(c.gutter_bg))
+            gw = self.gutter_w
+            if gw:  # 行号关:gutter 背景与分隔线不画,行背景延展到全宽
+                p.fillRect(0, y, gw, lh, QColor(c.gutter_bg))
+                if ln is not None:
+                    p.setPen(QColor(c.lineno))
+                    p.drawText(4, y, gw - 8, lh,
+                               int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+                               str(ln + 1))
+                p.setPen(QColor(c.gutter_bg))
+                p.drawLine(gw, y, gw, y + lh)
             if ln is not None:
-                p.setPen(QColor(c.lineno))
-                p.drawText(4, y, self.GUTTER_W - 8, lh,
-                           int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
-                           str(ln + 1))
-            p.setPen(QColor(c.gutter_bg))
-            p.drawLine(self.GUTTER_W, y, self.GUTTER_W, y + lh)
-            if ln is not None:
-                x = self.GUTTER_W + 6 - self.horizontalScrollBar().value()
+                x = gw + 6 - self.horizontalScrollBar().value()
                 max_right = max(max_right, self._draw_row_text(p, r, row, m, ln, y, lh, x))
         hsb = self.horizontalScrollBar()
         need = max(0, max_right + 24 - self.viewport().width())
@@ -803,16 +820,18 @@ class DiffTextView(QAbstractScrollArea):
                                     else c.hunk_left if kind == "left" else c.hunk_right)
                 if row_bg is not None:
                     p.fillRect(0, y, width, h, row_bg)
-                p.fillRect(0, y, self.GUTTER_W, h, QColor(c.gutter_bg))
+                gw = self.gutter_w
+                if gw:  # 行号关:gutter 背景与分隔线不画,行背景延展到全宽
+                    p.fillRect(0, y, gw, h, QColor(c.gutter_bg))
+                    if ln is not None:
+                        p.setPen(QColor(c.lineno))
+                        p.drawText(QRect(4, y, gw - 8, lh),
+                                   int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+                                   str(ln + 1))
+                    p.setPen(QColor(c.gutter_bg))
+                    p.drawLine(gw, y, gw, y + h)
                 if ln is not None:
-                    p.setPen(QColor(c.lineno))
-                    p.drawText(QRect(4, y, self.GUTTER_W - 8, lh),
-                               int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
-                               str(ln + 1))
-                p.setPen(QColor(c.gutter_bg))
-                p.drawLine(self.GUTTER_W, y, self.GUTTER_W, y + h)
-                if ln is not None:
-                    self._draw_row_text(p, r, row, m, ln, y, lh, self.GUTTER_W + 6)
+                    self._draw_row_text(p, r, row, m, ln, y, lh, gw + 6)
             vi += 1
             y += h
 
@@ -1029,6 +1048,16 @@ class TextCompareView(QWidget):
         """行内差异选项(四期 T7):转发左右两栏(各自重建 span 缓存并重绘)。"""
         self.left.set_inline_options(granularity, show)
         self.right.set_inline_options(granularity, show)
+
+    def set_show_lineno(self, on: bool) -> None:
+        """行号开关(五期菜单细化):转发左右两栏(折行宽随 gutter 消失重算)。"""
+        self.left.set_show_lineno(on)
+        self.right.set_show_lineno(on)
+
+    def goto_row(self, row: int) -> None:
+        """跳转逻辑屏行(「转到…」入口):滚动定位;滚动位未变时手动同步 gutter 色带。"""
+        self.left.scroll_to_row(row)
+        self._update_gutter_viewport()
 
     # ---- 查找(FR-03-12 子集):按投影行域在两侧匹配,命中即跳转+行选区 ----
     def find_text(

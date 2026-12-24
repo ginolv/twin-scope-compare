@@ -216,7 +216,10 @@ def _rich_session(tmp_path) -> TextCompareSession:
 def test_shortcut_registration_and_home_gate(qapp, monkeypatch):
     w = make_mw(qapp, monkeypatch)
     keys = {s.key().toString() for s in w.findChildren(QShortcut)}
-    assert {"Ctrl+F", "Ctrl+H", "F3", "Shift+F3"} <= keys
+    assert {"F3", "Shift+F3"} <= keys  # Ctrl+F/Ctrl+H 已迁编辑菜单 QAction
+    assert w.act_find.shortcut().toString() == "Ctrl+F"
+    assert w.act_replace.shortcut().toString() == "Ctrl+H"
+    assert not w.act_find.isEnabled()  # 首页无会话:禁用
     assert w.find_bar.isHidden()
     w._find_open(False)  # 首页无会话:不弹栏
     assert w.find_bar.isHidden()

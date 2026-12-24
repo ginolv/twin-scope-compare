@@ -400,7 +400,8 @@ def test_keyboard_scroll(qapp, tmp_path):
 def test_shortcuts_wired(qapp):
     v = _view()
     seqs = {s.key().toString() for s in v.findChildren(QShortcut)}
-    assert {"Ctrl+G", "Ctrl+F", "F3", "Shift+F3", "Ctrl+C"} <= seqs
+    # Ctrl+G 已并入主窗编辑菜单「转到…」(五期菜单细化),视图内不再注册
+    assert {"Ctrl+F", "F3", "Shift+F3", "Ctrl+C"} <= seqs
 
 
 def test_view_never_closes_result(qapp, tmp_path):

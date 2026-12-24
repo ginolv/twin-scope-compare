@@ -307,6 +307,8 @@ class TextCompareSession(SessionView):
         self._fold_threshold: int | None = None
         # 显示控制(Task 6):默认全关;主窗创建钩子/选项广播会覆盖并缓存
         self._display_opts = (False, False, 4)
+        # 行号开关(五期菜单细化):默认开 = 旧行为;仅富视图消费(编辑器路由只缓存)
+        self._show_lineno = True
         # 行内差异选项(四期 T7):粒度/显示开关缓存(路由重建重放);Tab 空格同理
         self._inline_opts = ("word", True)
         self._tab_spaces = False
@@ -369,6 +371,7 @@ class TextCompareSession(SessionView):
         lay.addWidget(self._view)
         self._apply_languages()  # Task 2:按各侧来源设置语法高亮语言(含编辑态重建后的重套)
         self._apply_display()  # Task 6:新建/切换路由的视图按会话缓存值套用显示控制
+        self._apply_lineno()  # 五期:行号开关随路由重建重放(仅富路由有视图)
         self._apply_inline()  # 四期 T7:行内差异粒度/开关按会话缓存值重放(富视图)
         self._apply_tab_spaces()  # 四期 T7(评审 I1):编辑器重建后重放 Tab 空格缓存
 
@@ -614,6 +617,16 @@ class TextCompareSession(SessionView):
         elif self.editor_view is not None:
             self.editor_view.set_display(sw, wr, tw)
 
+    # ---- 行号开关(五期菜单细化):仅富视图有 gutter;编辑器路由只缓存重放 ----
+    def set_lineno_visible(self, on: bool) -> None:
+        """行号显隐广播:缓存并转发富视图(编辑器路由无 gutter,路由重建后重放)。"""
+        self._show_lineno = bool(on)
+        self._apply_lineno()
+
+    def _apply_lineno(self) -> None:
+        if self.text_view is not None:
+            self.text_view.set_show_lineno(self._show_lineno)
+
     # ---- 行内差异选项 / Tab 空格(四期 T7):沿 set_display_options 广播面 ----
     def set_inline_options(self, granularity: str, show: bool) -> None:
         """行内差异选项广播:缓存并转发富视图(编辑器路由无行内渲染,仅缓存重放)。"""
@@ -656,6 +669,22 @@ class TextCompareSession(SessionView):
     def set_font(self, family: str, size: int) -> None:
         if self._view is not None:
             self._view.set_font(family, size)
+
+    # ---- 交换左右窗格(五期菜单细化 Step 4) ----
+    def swap_sides(self) -> bool:
+        """交换左右来源:脏/编辑态拒绝(返回 False,来源不动)。
+
+        交换 l_src/r_src 与左右分量的缓存(原文/编码/换行样式/scratch 目录),
+        刷新地址条并重建视图;富路由由调用方 rerun 重比,编辑器路由重建即生效。
+        """
+        if self.is_editing or self.is_dirty:
+            return False
+        self.l_src, self.r_src = self.r_src, self.l_src
+        for store in (self._text_cache, self._encodings, self._eols, self._scratch_dirs):
+            store["left"], store["right"] = store.get("right"), store.get("left")
+        self._refresh_addresses()
+        self._build_view()
+        return True
 
     # ---- 重载(F5):file 侧重读(loader 护栏);clipboard 侧重取剪贴板并替换内容;blank no-op ----
     def reload(self, side: str = "both") -> None:
@@ -853,6 +882,10 @@ class TripleSession(SessionView):
     def set_display_options(self, show_ws: bool, wrap: bool, tab_w: int) -> None:
         """显示控制(Task 6):三栏均为 DiffTextView,继承 set_display。"""
         self.triple_view.set_display(show_ws, wrap, tab_w)
+
+    def set_lineno_visible(self, on: bool) -> None:
+        """行号开关(五期菜单细化):三栏均为 DiffTextView,转发 set_show_lineno。"""
+        self.triple_view.set_show_lineno(on)
 
     def set_inline_options(self, granularity: str, show: bool) -> None:
         """行内差异选项(四期 T7):三栏均为 DiffTextView,继承 set_inline_options。"""

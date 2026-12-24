@@ -614,7 +614,6 @@ class HexCompareView(QWidget):
 
     def _wire_shortcuts(self) -> None:
         for seq, slot in (
-            ("Ctrl+G", self._prompt_jump),
             ("Ctrl+F", self.prompt_find),
             ("F3", lambda: self._repeat_find(True)),
             ("Shift+F3", lambda: self._repeat_find(False)),
@@ -649,11 +648,11 @@ class HexCompareView(QWidget):
     def set_group(self, group: int) -> None:
         self.grid.set_group(group)
 
-    # ---- 跳转(Ctrl+G 对话框内聚在 view) ----
+    # ---- 跳转(主窗编辑菜单「转到…」Ctrl+G 统一入口,prompt_find 同款公开面) ----
     def jump_to_offset(self, offset: int) -> int | None:
         return self.grid.jump_to_offset(offset)
 
-    def _prompt_jump(self) -> None:
+    def prompt_jump(self) -> None:
         if self.grid.result is None:
             self.status_message.emit("没有可跳转的比较结果")
             return
