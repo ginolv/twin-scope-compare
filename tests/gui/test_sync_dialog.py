@@ -432,6 +432,27 @@ def _stub_dlg(monkeypatch, created):
     monkeypatch.setattr(mw, "SyncDialog", _StubDlg)
 
 
+def _stub_ignore_dlg(monkeypatch, files=None, dirs=None, cancel=False):
+    """IgnorePatternDialog 替身:记录预填默认值,按参数返回编辑后样式。"""
+    given = []
+
+    class _Stub:
+        def __init__(self, files0, dirs0, parent=None):
+            given.append((list(files0), list(dirs0)))
+
+        def exec(self):
+            return QDialog.DialogCode.Rejected if cancel else QDialog.DialogCode.Accepted
+
+        def file_patterns(self):
+            return list(files if files is not None else given[0][0])
+
+        def dir_patterns(self):
+            return list(dirs if dirs is not None else given[0][1])
+
+    monkeypatch.setattr(mw, "IgnorePatternDialog", _Stub)
+    return given
+
+
 def _mw_folder_session(qapp, monkeypatch, tmp_path):
     w = make_mw(qapp, monkeypatch)
     lp = tmp_path / "l"
@@ -458,7 +479,7 @@ def test_context_copy_passes_rows_and_rescans(qapp, monkeypatch, tmp_path):
 
 
 def test_ignore_rows_session_level(qapp, monkeypatch, tmp_path):
-    """会话级:只改本会话 rules 快照 + 重扫;不落用户级 QSettings。"""
+    """会话级:只改本会话 rules 快照 + 重扫;不落用户级 QSettings;预填默认 relpath。"""
     w, session = _mw_folder_session(qapp, monkeypatch, tmp_path)
     reruns: list = []
     session.rerunRequested.connect(lambda: reruns.append(1))
@@ -467,7 +488,9 @@ def test_ignore_rows_session_level(qapp, monkeypatch, tmp_path):
                    _vfs("a.log"), _vfs("a.log")),
         AlignedRow("build", "build", True, EntryStatus.LEFT_ONLY, _vfs("build", True), None),
     ]
+    given = _stub_ignore_dlg(monkeypatch)
     session.ignoreRowsRequested.emit(rows, "session")
+    assert given == [(["a.log"], ["build"])]  # 对话框预填选中项 relpath
     assert session.rules.exclude_globs == ("a.log",)
     assert session.rules.exclude_dir_globs == ("build",)
     assert reruns == [1]
@@ -486,6 +509,7 @@ def test_ignore_rows_user_level_persists_to_new_sessions(qapp, monkeypatch, tmp_
                    _vfs("a.log"), _vfs("a.log")),
         AlignedRow("build", "build", True, EntryStatus.LEFT_ONLY, _vfs("build", True), None),
     ]
+    _stub_ignore_dlg(monkeypatch)
     session.ignoreRowsRequested.emit(rows, "user")
     opts = mw.load_options()
     assert opts["folder/exclude_globs"] == "a.log"
@@ -502,13 +526,41 @@ def test_ignore_rows_user_level_persists_to_new_sessions(qapp, monkeypatch, tmp_
     assert s2.rules.exclude_dir_globs == ("build",)
 
 
+def test_ignore_rows_pattern_edited(qapp, monkeypatch, tmp_path):
+    """样式确认对话框改写:build → **/build 按新样式生效(非原 relpath)。"""
+    w, session = _mw_folder_session(qapp, monkeypatch, tmp_path)
+    reruns: list = []
+    session.rerunRequested.connect(lambda: reruns.append(1))
+    row = AlignedRow("build", "build", True, EntryStatus.LEFT_ONLY,
+                     _vfs("build", True), None)
+    _stub_ignore_dlg(monkeypatch, dirs=["**/build"])
+    session.ignoreRowsRequested.emit([row], "session")
+    assert session.rules.exclude_dir_globs == ("**/build",)
+    assert reruns == [1]
+
+
+def test_ignore_rows_cancel_noop(qapp, monkeypatch, tmp_path):
+    """对话框取消 → 零变更(不落规则、不重扫)。"""
+    w, session = _mw_folder_session(qapp, monkeypatch, tmp_path)
+    reruns: list = []
+    session.rerunRequested.connect(lambda: reruns.append(1))
+    row = AlignedRow("build", "build", True, EntryStatus.LEFT_ONLY,
+                     _vfs("build", True), None)
+    _stub_ignore_dlg(monkeypatch, cancel=True)
+    session.ignoreRowsRequested.emit([row], "user")
+    assert session.rules.exclude_dir_globs == ()
+    assert mw.load_options()["folder/exclude_dir_globs"] == ""
+    assert reruns == []
+
+
 def test_ignore_rows_ignored_rows_noop(qapp, monkeypatch, tmp_path):
-    """全 IGNORED 行组:不可再忽略 → 不改 rules、不重扫。"""
+    """全 IGNORED 行组:不可再忽略 → 不弹对话框、不改 rules、不重扫。"""
     w, session = _mw_folder_session(qapp, monkeypatch, tmp_path)
     reruns: list = []
     session.rerunRequested.connect(lambda: reruns.append(1))
     ig = AlignedRow("a.log", "a.log", False, EntryStatus.IGNORED,
                     _vfs("a.log"), _vfs("a.log"))
+    _stub_ignore_dlg(monkeypatch)
     session.ignoreRowsRequested.emit([ig], "session")
     assert reruns == []
     assert session.rules.exclude_globs == ()

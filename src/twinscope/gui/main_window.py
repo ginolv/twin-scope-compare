@@ -12,6 +12,7 @@ from PySide6.QtCore import QSettings, Qt, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QInputDialog,
     QLineEdit,
     QMainWindow,
@@ -42,6 +43,7 @@ from .app_icon import build_icon
 from .find_bar import FindBar
 from .help_dialogs import ShortcutSheetDialog
 from .home import HomeWidget
+from .ignore_dialog import IgnorePatternDialog
 from .icons import action_icon, card_icon
 from .image_view import ImageSessionView
 from .options_dialog import OPTION_DEFAULTS, OptionsDialog
@@ -923,16 +925,23 @@ class MainWindow(QMainWindow):
             cur.reload("both")
 
     def _ignore_rows(self, session: FolderSession, rows, level: str) -> None:
-        """右键加入忽略列表(五期任务)。
+        """右键加入忽略列表(五期任务;样式确认对话框可改写后生效)。
 
-        会话级:改本会话 rules 快照(F5 沿用,不影响其他会话);用户级:追加落
-        QSettings(选项对话框同键 = 管理面,可查看/移除),当前会话经
-        _folder_rules 读入,之后新建的文件夹会话自动生效。两者均立即重扫刷新。
-        glob 用 relpath 原样(双端锚定精确命中;空格路径与空格分隔存储冲突,
-        与选项对话框同一约束)。
+        应用前经 IgnorePatternDialog:文件/目录两组预填选中项 relpath(一行一
+        样式),可改写为任意 glob(如 build → **/build);取消则零变更,确定按
+        新样式应用并重扫刷新。会话级:改本会话 rules 快照(F5 沿用,不影响其他
+        会话);用户级:追加落 QSettings(选项对话框同键 = 管理面,可查看/移除),
+        当前会话经 _folder_rules 读入,之后新建的文件夹会话自动生效。
+        空格路径与空格分隔存储冲突,与选项对话框同一约束。
         """
         files = [r.relpath for r in rows if not r.is_dir and r.status is not EntryStatus.IGNORED]
         dirs = [r.relpath for r in rows if r.is_dir and r.status is not EntryStatus.IGNORED]
+        if not files and not dirs:
+            return
+        dlg = IgnorePatternDialog(files, dirs, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return  # 取消改样式 → 零变更(不落规则、不重扫)
+        files, dirs = dlg.file_patterns(), dlg.dir_patterns()
         if not files and not dirs:
             return
         if level == "user":
