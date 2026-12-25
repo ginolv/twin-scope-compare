@@ -1,0 +1,6 @@
+# 生产环境:运行时直接依赖(锁定版本,与当前验证环境一致;来源 pyproject dependencies)
+# 安装:pip install -r requirements.txt
+PySide6==6.12.1
+charset-normalizer==3.5.3
+numpy==2.5.5
+Pygments==2.21.0

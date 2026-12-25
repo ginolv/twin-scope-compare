@@ -1,0 +1,9 @@
+# 开发环境:生产依赖 + 测试/静态检查/打包/交互调试工具(版本与当前验证环境一致)
+# 安装:pip install -r requirements-dev.txt
+-r requirements.txt
+
+pytest==9.2.0
+pytest-qt==4.5.0
+ruff==0.17.6
+pyinstaller==6.22.3
+ipython==9.19.1
