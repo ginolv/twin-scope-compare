@@ -58,7 +58,7 @@ tests                单元测试(引擎零 Qt)+ GUI offscreen 冒烟
 ## 安装与运行
 
 ```sh
-# 方式一:editable 安装(pyproject 声明依赖;dev 附带 pytest 与 pyinstaller)
+# 方式一:editable 安装(pyproject 声明依赖;dev 附带 pytest/pytest-qt/ruff/pyinstaller)
 python -m pip install -e ".[dev]"
 
 # 方式二:requirements 锁定版本,复现当前验证环境

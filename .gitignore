@@ -7,3 +7,5 @@ dist/
 .venv/
 .superpowers/
 *.spec
+.backup/
+options.ini
