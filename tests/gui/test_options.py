@@ -13,6 +13,7 @@ DEFAULTS = {
     "appearance/mono_font": "Consolas",
     "appearance/font_size": 10,
     "appearance/toolbar_style": "icon",
+    "appearance/home_card_opacity": 75,  # 首页卡片背景不透明度(%;100 = 不透)
     "appearance/syntax": True,
     "appearance/fold_threshold": 3,
     "appearance/show_whitespace": False,

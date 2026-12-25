@@ -1,17 +1,33 @@
-"""明暗主题:QPalette + 自绘视图配色(spec §5.4;四期 FR-14-08 角色化 + 覆盖应用层)。
+"""明暗/具名主题:QPalette + 自绘视图配色(spec §5.4;四期 FR-14-08 角色化 + 覆盖应用层)。
 
 角色即持久化键(``appearance/color/<role>``,稳定英文 snake_case,不分主题):
 覆盖经 color_override 读出、view_colors 用 dataclasses.replace 套到 resolved 主题
 对应角色上;无覆盖时 view_colors 原样返回模块单例(身份不变,theme_name_of 的
 身份反查路径不受影响)。
+
+具名主题(参照 VSCode 内置主题移植色值):system/light/dark 之外,resolve 对
+注册表内名字透传自身;差异染色族 VSCode 无 1:1 角色,按各主题色系派生(色调
+取自该主题 token 色,alpha 合成到 bg 上)。语法高亮配色见 highlight_palette
+的同名注册表(键集与本模块 THEMES 对齐,测试钉死)。
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, fields, replace
 
 from PySide6.QtGui import QColor, QPalette
 
-THEMES = ("system", "light", "dark")
+THEMES = ("system", "light", "dark", "solarized-light", "solarized-dark",
+          "tomorrow-night-blue", "monokai", "kimbie-dark", "quietlight",
+          "abyss", "monokai-dimmed", "red")
+
+THEME_LABELS = {
+    "system": "跟随系统", "light": "浅色", "dark": "深色",
+    "solarized-light": "Solarized Light", "solarized-dark": "Solarized Dark",
+    "tomorrow-night-blue": "Tomorrow Night Blue", "monokai": "Monokai",
+    "kimbie-dark": "Kimbie Dark", "quietlight": "Quiet Light",
+    "abyss": "Abyss", "monokai-dimmed": "Monokai Dimmed", "red": "Red",
+}
 
 
 @dataclass(frozen=True)
@@ -60,6 +76,63 @@ _DARK = ViewColors(
 # 组合数有限,无需淘汰)。无覆盖时不产生实例、不进表。
 _OVERRIDE_THEME: dict[ViewColors, str] = {}
 
+# ---- 具名主题(参照 VSCode 内置主题;差异染色按主题色系 alpha 合成派生) ----
+
+_SOLARIZED_LIGHT = ViewColors(
+    bg="#FDF6E3", fg="#657B83", lineno="#93A1A1", sel="#EEE8D5",
+    hunk_left="#F9DDCC", hunk_right="#EDEAC5", hunk_both="#F4E8C5",
+    inline_left="#F3BBAD", inline_right="#D9DA9F", gutter_bg="#F3EEDC",
+    moved="#CEDEDF", hex_diff_fg="#b3261e",
+)
+_SOLARIZED_DARK = ViewColors(
+    bg="#002B36", fg="#839496", lineno="#586E75", sel="#274642",
+    hunk_left="#422D34", hunk_right="#284C26", hunk_both="#364726",
+    inline_left="#792F32", inline_right="#496818", gutter_bg="#07303B",
+    moved="#0F5174", hex_diff_fg="#f28b82",
+)
+_TOMORROW_NIGHT_BLUE = ViewColors(
+    bg="#002451", fg="#ffffff", lineno="#476182", sel="#003f8e",
+    hunk_left="#4C486A", hunk_right="#2E5667", hunk_both="#404E56",
+    inline_left="#8C677F", inline_right="#548079", gutter_bg="#0D2F5A",
+    moved="#41648E", hex_diff_fg="#f28b82",
+)
+_MONOKAI = ViewColors(
+    bg="#272822", fg="#f8f8f2", lineno="#90908a", sel="#575A5A",
+    hunk_left="#552834", hunk_right="#39471C", hunk_both="#44432E",
+    inline_left="#762740", inline_right="#425619", gutter_bg="#2F302A",
+    moved="#375455", hex_diff_fg="#f28b82",
+)
+_KIMBIE_DARK = ViewColors(
+    bg="#221a0f", fg="#d3af86", lineno="#69563F", sel="#63492E",
+    hunk_left="#5A2325", hunk_right="#414121", hunk_both="#4D3416",
+    inline_left="#882B37", inline_right="#5A612F", gutter_bg="#2B2115",
+    moved="#464F47", hex_diff_fg="#f28b82",
+)
+_QUIETLIGHT = ViewColors(
+    bg="#F5F5F5", fg="#333333", lineno="#6D705B", sel="#C9D0D9",
+    hunk_left="#EFDDD9", hunk_right="#DEE7DA", hunk_both="#EAE3DC",
+    inline_left="#E7BEB5", inline_right="#C0D6B7", gutter_bg="#EBEBEB",
+    moved="#D3D9EC", hex_diff_fg="#b3261e",
+)
+_ABYSS = ViewColors(
+    bg="#000c18", fg="#6688cc", lineno="#406385", sel="#770811",
+    hunk_left="#491F30", hunk_right="#10393E", hunk_both="#1A2328",
+    inline_left="#67263A", inline_right="#1D5E5C", gutter_bg="#061323",
+    moved="#0C3169", hex_diff_fg="#f28b82",
+)
+_MONOKAI_DIMMED = ViewColors(
+    bg="#1e1e1e", fg="#C5C8C6", lineno="#6f6f6f", sel="#424448",
+    hunk_left="#532423", hunk_right="#1F403D", hunk_both="#41271C",
+    inline_left="#862927", inline_right="#205D57", gutter_bg="#262626",
+    moved="#323E4B", hex_diff_fg="#f28b82",
+)
+_RED = ViewColors(
+    bg="#390000", fg="#F8F8F8", lineno="#A23F3F", sel="#750000",
+    hunk_left="#662626", hunk_right="#3B2F11", hunk_both="#511C0C",
+    inline_left="#924C4C", inline_right="#3D541F", gutter_bg="#410A0A",
+    moved="#6A2613", hex_diff_fg="#f28b82",
+)
+
 
 def _palette(window: str, base: str, text: str, hl: str, hl_text: str) -> QPalette:
     p = QPalette()
@@ -85,17 +158,56 @@ def _DARK_PAL():
     return _palette("#2b2b2b", "#1e1e1e", "#d4d4d4", "#2f5fb0", "#ffffff")
 
 
+@dataclass(frozen=True)
+class _ThemeDef:
+    colors: ViewColors
+    palette: Callable[[], QPalette]
+
+
+# 注册表:主题名 → 配色单例 + QPalette 工厂;light/dark 的单例即模块级 _LIGHT/_DARK
+# (身份语义被 theme_name_of 身份反查与既有测试依赖,不可换实例)。
+_REGISTRY: dict[str, _ThemeDef] = {
+    "light": _ThemeDef(_LIGHT, _LIGHT_PAL),
+    "dark": _ThemeDef(_DARK, _DARK_PAL),
+    "solarized-light": _ThemeDef(
+        _SOLARIZED_LIGHT,
+        lambda: _palette("#EEE8D5", "#FDF6E3", "#657B83", "#268BD2", "#FDF6E3")),
+    "solarized-dark": _ThemeDef(
+        _SOLARIZED_DARK,
+        lambda: _palette("#00212B", "#002B36", "#839496", "#2AA198", "#002B36")),
+    "tomorrow-night-blue": _ThemeDef(
+        _TOMORROW_NIGHT_BLUE,
+        lambda: _palette("#001c40", "#002451", "#ffffff", "#54769F", "#ffffff")),
+    "monokai": _ThemeDef(
+        _MONOKAI,
+        lambda: _palette("#1e1f1c", "#272822", "#f8f8f2", "#75715E", "#f8f8f2")),
+    "kimbie-dark": _ThemeDef(
+        _KIMBIE_DARK,
+        lambda: _palette("#362712", "#221a0f", "#d3af86", "#84613d", "#ffffff")),
+    "quietlight": _ThemeDef(
+        _QUIETLIGHT,
+        lambda: _palette("#F2F2F2", "#F5F5F5", "#333333", "#9769dc", "#ffffff")),
+    "abyss": _ThemeDef(
+        _ABYSS,
+        lambda: _palette("#060621", "#000c18", "#6688cc", "#596F99", "#ffffff")),
+    "monokai-dimmed": _ThemeDef(
+        _MONOKAI_DIMMED,
+        lambda: _palette("#272727", "#1e1e1e", "#C5C8C6", "#3655b5", "#ffffff")),
+    "red": _ThemeDef(
+        _RED,
+        lambda: _palette("#330000", "#390000", "#F8F8F8", "#ff6262", "#390000")),
+}
+
+
 def apply_theme(app, name: str) -> None:
-    if name == "light":
-        app.setPalette(_LIGHT_PAL())
-    elif name == "dark":
-        app.setPalette(_DARK_PAL())
+    if name in _REGISTRY:
+        app.setPalette(_REGISTRY[name].palette())
     else:
         app.setPalette(app.style().standardPalette())
 
 
 def resolve(name: str) -> str:
-    if name in ("light", "dark"):
+    if name in _REGISTRY:
         return name
     from PySide6.QtWidgets import QApplication
 
@@ -106,13 +218,13 @@ def resolve(name: str) -> str:
 
 
 def base_colors(name: str) -> ViewColors:
-    """无覆盖的主题基础色板(明/暗模块单例,身份稳定)。
+    """无覆盖的主题基础色板(模块单例,身份稳定)。
 
     与 view_colors 的差别:不读 QSettings 覆盖。供写侧 UI(T5 取色对话框)作
     「恢复默认」的目标值——defaults 必须是纯净主题值,否则对话框打开时既有覆盖
     会被烤进 defaults,重置后编辑框/色块仍显示旧覆盖值而非主题默认。
     """
-    return _DARK if resolve(name) == "dark" else _LIGHT
+    return _REGISTRY[resolve(name)].colors
 
 
 def color_override(role: str) -> str | None:
@@ -150,15 +262,15 @@ def set_color_override(role: str, value: str | None) -> None:
 
 
 def view_colors(name: str) -> ViewColors:
-    base = _DARK if resolve(name) == "dark" else _LIGHT
+    base = _REGISTRY[resolve(name)].colors
     overrides = {f.name: c for f in fields(ViewColors) if (c := color_override(f.name))}
     if not overrides:
         return base  # 无覆盖:原单例(身份与值均不变,既有测试/消费方零扰动)
     inst = replace(base, **overrides)
-    # 已知边界(评审 Minor):登记表按键(实例)值相等即同键覆写——明暗全部差异角色
-    # 覆盖为同一值时,后建主题的等值实例会使 theme_name_of 反查翻转至后建主题;
-    # 影响仅限陈旧视图的语法高亮配色,极端触发条件,如实声明不做防护。
-    _OVERRIDE_THEME[inst] = "dark" if base is _DARK else "light"
+    # 已知边界(评审 Minor):登记表按键(实例)值相等即同键覆写——两个主题全部
+    # 差异角色覆盖为同一值时,后建主题的等值实例会使 theme_name_of 反查翻转至
+    # 后建主题;影响仅限陈旧视图的语法高亮配色,极端触发条件,如实声明不做防护。
+    _OVERRIDE_THEME[inst] = resolve(name)
     return inst
 
 
@@ -166,13 +278,13 @@ def theme_name_of(colors: ViewColors) -> str:
     """由 ViewColors 反查 resolved 主题名;无记录的自建实例按 light 处理。
 
     DiffTextView/TextEditorView 只持有 ViewColors 而无主题名(Task 2 语法配色需要):
-    无覆盖 → view_colors() 返回模块级单例,身份比较即可还原;有覆盖 → replace 实例
-    身份必不等单例,按 view_colors 登记于 _OVERRIDE_THEME 的主题名反查(四期 T4)。
+    无覆盖 → view_colors() 返回模块级单例,按注册表逐一身份比较还原(值相等但
+    身份不同的主题单例互不串扰);有覆盖 → replace 实例身份必不等单例,按
+    view_colors 登记于 _OVERRIDE_THEME 的主题名反查(四期 T4)。
     """
-    if colors is _DARK:
-        return "dark"
-    if colors is _LIGHT:
-        return "light"
+    for name, th in _REGISTRY.items():
+        if colors is th.colors:
+            return name
     return _OVERRIDE_THEME.get(colors, "light")
 
 

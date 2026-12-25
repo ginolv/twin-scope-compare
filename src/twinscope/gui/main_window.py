@@ -69,7 +69,7 @@ from .setup_dialogs import (
     TripleFileSetupDialog,
 )
 from .sync_dialog import SYNC_MENU_ITEMS, SyncDialog
-from .theme import THEMES, apply_theme, view_colors
+from .theme import THEMES, THEME_LABELS, apply_theme, view_colors
 
 ORG = "TwinScope"
 APP = "TwinScopePy"
@@ -814,7 +814,7 @@ class MainWindow(QMainWindow):
         m_theme = m_view.addMenu("主题")
         self._theme_actions: dict[str, QAction] = {}
         for name in THEMES:
-            act = QAction({"system": "跟随系统", "light": "浅色", "dark": "深色"}[name], self)
+            act = QAction(THEME_LABELS[name], self)
             act.setCheckable(True)
             act.triggered.connect(lambda _=False, n=name: self._set_theme(n))
             self._theme_actions[name] = act
@@ -937,6 +937,7 @@ class MainWindow(QMainWindow):
         for key, act in self._icon_actions:
             act.setIcon(action_icon(key))
         self.home.refresh_icons()
+        self.home.refresh_card_style()  # 卡片 QSS 内嵌 Button 色值,主题切换需重算
 
     def _run_current_compare(self) -> None:
         cur = self._current_session()
@@ -1037,9 +1038,12 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             apply_theme(app, name)
-        # 主题变化即重建解析色板(含 QSettings 覆盖):新建会话按新主题取色(四期 T5;
-        # 原实现仅启动时建一次,换主题后新建会话沿用旧主题色板——相邻修正随 T5 落地)
+        # 主题变化即重建解析色板(含 QSettings 覆盖)并广播全部开视图:整体换装
+        # 要求切换即时生效,而非仅新建会话取新色(四期 T5 相邻修正的延续)
         self._colors = view_colors(self._theme)
+        for s in self._sessions:
+            if hasattr(s, "set_colors"):
+                s.set_colors(self._colors)
         for n, act in self._theme_actions.items():
             act.setChecked(n == name)
         self._refresh_icons()  # 程序化图标随 palette 重绘(明暗文字色)
@@ -1105,6 +1109,9 @@ class MainWindow(QMainWindow):
         self._apply_toolbar_style(str(opts.get("appearance/toolbar_style", "icon")))
         self._broadcast_font(str(opts.get("appearance/mono_font", "Consolas")),
                              int(opts.get("appearance/font_size", 10)))
+        self.home.set_card_opacity(
+            int(opts.get("appearance/home_card_opacity",
+                         OPTION_DEFAULTS["appearance/home_card_opacity"])))
         # 语法高亮广播(Task 2):即时预览/OK 后统一套用到所有文本会话
         on = bool(opts.get("appearance/syntax", True))
         for s in self._sessions:
@@ -2050,6 +2057,11 @@ def _startup_sessions(w: MainWindow, argv: list[str]) -> None:
 
 
 def main() -> int:
+    # Wayland 下 QtWayland 默认选 adwaita CSD 装饰,标题栏跟随系统 color-scheme
+    # (portal),不随应用调色板;bradient 在 paint 时现取默认 QPalette(其值跟随
+    # app.setPalette),标题栏才能整体换装。仅 Wayland 平台读此变量,X11/Windows
+    # 忽略;setdefault 保留用户显式指定其他装饰的余地。
+    os.environ.setdefault("QT_WAYLAND_DECORATION", "bradient")
     app = QApplication.instance() or QApplication(sys.argv)
     app.setOrganizationName(ORG)
     app.setApplicationName(APP)

@@ -35,6 +35,8 @@ from PySide6.QtWidgets import (
 )
 
 from .theme import (
+    THEMES,
+    THEME_LABELS,
     ViewColors,
     base_colors,
     color_override,
@@ -47,6 +49,7 @@ OPTION_DEFAULTS: dict[str, object] = {
     "appearance/mono_font": "Consolas",
     "appearance/font_size": 10,
     "appearance/toolbar_style": "icon",
+    "appearance/home_card_opacity": 75,  # 首页卡片背景不透明度(%;100 = 不透)
     "appearance/syntax": True,
     "appearance/fold_threshold": 3,
     "appearance/show_whitespace": False,
@@ -81,7 +84,6 @@ _CATEGORIES = ("启动", "外观", "文本视图", "文件夹视图", "文件类
 
 _CODEPAGE_NOTE = "仅内容模式;UTF-16 与二进制文件不适用"  # T2 审查披露盲区文案
 
-_THEME_LABELS = (("system", "跟随系统"), ("light", "浅色"), ("dark", "深色"))
 _TOOLBAR_LABELS = (("icon", "仅图标"), ("icon_text", "图标+文字"), ("text", "仅文字"))
 _WS_MODE_LABELS = (("compare", "不忽略"), ("collapse", "折叠空白"), ("all", "删除全部空白"))
 _WS_MODE_INDEX = {"compare": 0, "collapse": 1, "all": 2}
@@ -440,8 +442,8 @@ class OptionsDialog(QDialog):
         h1 = QHBoxLayout()
         h1.addWidget(QLabel("主题"))
         self.cmb_theme = QComboBox()
-        for k, label in _THEME_LABELS:
-            self.cmb_theme.addItem(label, k)
+        for k in THEMES:
+            self.cmb_theme.addItem(THEME_LABELS[k], k)
         h1.addWidget(self.cmb_theme)
         h1.addStretch()
         lay.addLayout(h1)
@@ -465,7 +467,8 @@ class OptionsDialog(QDialog):
 
         # 初始化控件值(先赋值后连线,不触发预览)
         theme = str(self._options.get("appearance/theme", "system"))
-        self.cmb_theme.setCurrentIndex({"system": 0, "light": 1, "dark": 2}.get(theme, 0))
+        idx = self.cmb_theme.findData(theme)
+        self.cmb_theme.setCurrentIndex(idx if idx >= 0 else 0)
         self.cmb_font.setCurrentFont(QFont(str(self._options["appearance/mono_font"])))
         self.spin_size.setValue(int(self._options["appearance/font_size"]))
         self.cmb_toolbar.setCurrentIndex(
@@ -485,6 +488,19 @@ class OptionsDialog(QDialog):
         self.cmb_toolbar.currentIndexChanged.connect(
             lambda _i: self._set("appearance/toolbar_style",
                                  self.cmb_toolbar.currentData() or "icon", preview=True)
+        )
+        # 首页卡片背景不透明度(用户需求:空白页对比卡面背景透明度可设,默认 75%)
+        h_op = QHBoxLayout()
+        h_op.addWidget(QLabel("首页卡片不透明度"))
+        self.spin_card_opacity = QSpinBox()
+        self.spin_card_opacity.setRange(25, 100)
+        self.spin_card_opacity.setSuffix(" %")
+        h_op.addWidget(self.spin_card_opacity)
+        h_op.addStretch()
+        lay.addLayout(h_op)
+        self.spin_card_opacity.setValue(int(self._options["appearance/home_card_opacity"]))
+        self.spin_card_opacity.valueChanged.connect(
+            lambda v: self._set("appearance/home_card_opacity", int(v), preview=True)
         )
         self.chk_syntax = QCheckBox("语法高亮")
         self.chk_syntax.setChecked(bool(self._options["appearance/syntax"]))

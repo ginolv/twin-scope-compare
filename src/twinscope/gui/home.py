@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QGridLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from .icons import card_icon
@@ -74,7 +75,67 @@ class HomeWidget(QWidget):
         self._recent_btns: list[QPushButton] = []
         self.recent_header.hide()  # 构造期无数据 → 隐藏
         self._title_font_size = 20
+        self._card_opacity = 100  # 卡片背景不透明度(%);启动 _apply_options 广播真值
         self.refresh_icons()  # 构造期即配图标(主窗按主题再刷新重建)
+        self.refresh_card_style()
+
+    def set_card_opacity(self, pct: int) -> None:
+        """卡片背景不透明度(百分比:100 = 完全不透,默认 75)。存值并重建 QSS。"""
+        self._card_opacity = max(0, min(100, int(pct)))
+        self.refresh_card_style()
+
+    def refresh_card_style(self) -> None:
+        """按当前 palette Button 色 + _card_opacity 重建卡片 QSS(主题切换后重算)。
+
+        走 QSS rgba 而非 palette 带透明色:样式引擎绘制按钮面板时对带 alpha 的
+        Button 角色叠加渐变/高光,透明度不可控(实测杂色);QSS 三态显式定义。
+        仅作用于 7 张主卡,不碰最近会话扁平按钮。
+        """
+        qss = self._card_qss()
+        for b in self._cards.values():
+            b.setStyleSheet(qss)
+        self.refresh_recent_style()
+
+    def refresh_recent_style(self) -> None:
+        """最近会话列表与主卡同款半透明面板(左对齐小圆角;用户报告颜色未适配)。"""
+        qss = self._panel_qss("left", 6)
+        for b in self._recent_btns:
+            b.setStyleSheet(qss)
+
+    def _card_qss(self) -> str:
+        return self._panel_qss("center", 8)
+
+    def _panel_qss(self, align: str, radius: int) -> str:
+        from PySide6.QtWidgets import QApplication
+
+        # 取 app 级 palette:widget 级 palette 经队列事件传播,apply_theme 后
+        # 本方法同步执行时 widget 值尚未刷新(QApplication.setPalette 本身即时)
+        app = QApplication.instance()
+        pal = app.palette() if app is not None else self.palette()
+        win = pal.color(QPalette.ColorRole.Window)
+        # 卡片基色不能直接用 Button:各主题 palette 中 Button == Window,与空白
+        # 背景同色,叠透明度后卡片消失(用户报告)。按窗口亮度自适应派生对比色:
+        # 浅背景压暗 / 深背景提亮,75% 透明混合后仍保有可见亮度差。
+        if win.lightness() < 128:
+            c = win.lighter(145)
+            border = win.lighter(160)
+        else:
+            c = win.darker(108)
+            border = win.darker(118)
+        hl = pal.color(QPalette.ColorRole.Highlight)
+
+        def rgba(col: QColor, a: float) -> str:
+            return f"rgba({col.red()},{col.green()},{col.blue()},{a:.2f})"
+
+        a = self._card_opacity / 100
+        return (
+            f"QPushButton {{ text-align:{align}; padding:6px 12px;"
+            f" background-color:{rgba(c, a)};"
+            f" border:1px solid {border.name()}; border-radius:{radius}px; }}"
+            f"QPushButton:hover {{ background-color:{rgba(c.lighter(112), a)};"
+            f" border-color:{hl.name()}; }}"
+            f"QPushButton:pressed {{ background-color:{rgba(c.darker(112), a)}; }}"
+        )
 
     def set_recent_sessions(self, recs: list[dict]) -> None:
         """重建最近会话按钮(最新在前;空列表隐藏整块)。"""
@@ -90,10 +151,10 @@ class HomeWidget(QWidget):
             b.setIcon(card_icon(_KIND_ICON.get(str(rec.get("kind", "")), "text")))
             paths = [str(rec.get(k, "")) for k in ("l", "r", "a", "b", "c") if rec.get(k)]
             b.setToolTip("\n".join(paths))
-            b.setStyleSheet("text-align:left;")
             b.clicked.connect(lambda _=False, r=rec: self.recentClicked.emit(r))
             self._recent_btns.append(b)
             self.recent_list.addWidget(b)
+        self.refresh_recent_style()  # 建完统一套半透明面板样式(随主题/透明度)
 
     def refresh_icons(self) -> None:
         """卡片程序化图标(用户报告:卡片未添加图标支持);随主题由主窗刷新重建。"""
