@@ -102,15 +102,16 @@ def deploy(mode: str, dest: Path, link: Path | None) -> None:
         raise SystemExit(f"未找到产物 {source}(构建未成功?)")
     dest = dest.expanduser().resolve()
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.is_symlink() or not dest.is_dir():
+    if dest.is_symlink() or dest.is_file():
         dest.unlink()
-    else:
+    elif dest.is_dir():
         shutil.rmtree(dest, ignore_errors=True)
     shutil.copytree(source, dest, symlinks=True)
     print(f"已部署:{dest}")
     if link is not None:
         link = link.expanduser().resolve()
         if not link.is_file() and not link.is_symlink():
+            link.parent.mkdir(parents=True, exist_ok=True)
             os.symlink(dest / NAMES[mode], link)
             print(f"已链接:{link} -> {dest / NAMES[mode]}")
 
