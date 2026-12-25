@@ -2,10 +2,10 @@
 
 from PySide6.QtCore import QSettings, Qt
 
-from nixmerge.gui import main_window as mw
-from nixmerge.gui.home import HomeWidget
-from nixmerge.gui.options_dialog import OPTION_DEFAULTS, OptionsDialog
-from nixmerge.gui.session import SessionKind, SideSource
+from twinscope.gui import main_window as mw
+from twinscope.gui.home import HomeWidget
+from twinscope.gui.options_dialog import OPTION_DEFAULTS, OptionsDialog
+from twinscope.gui.session import SessionKind, SideSource
 from tests.gui.helpers import wait_until
 
 DEFAULTS = {
@@ -77,7 +77,7 @@ def test_set_option_updates_result_options(qapp):
 
 def test_ws_mode_mapping_helpers():
     """三态 → 两 bool 纯函数映射:compare→双 False / collapse→ws=True / all→双 True。"""
-    from nixmerge.gui.options_dialog import bools_to_ws_mode, ws_mode_to_bools
+    from twinscope.gui.options_dialog import bools_to_ws_mode, ws_mode_to_bools
 
     assert ws_mode_to_bools("compare") == (False, False)
     assert ws_mode_to_bools("collapse") == (True, False)
@@ -508,7 +508,7 @@ def test_new_text_session_uses_option_defaults(qapp, tmp_path, monkeypatch):
 
 
 def test_new_folder_session_uses_option_defaults(qapp, tmp_path, monkeypatch):
-    from nixmerge.core.types import CompareMode
+    from twinscope.core.types import CompareMode
 
     _fresh_settings(tmp_path, monkeypatch)
     mw._settings().setValue("folder/default_mode", "content")
@@ -538,7 +538,7 @@ def test_folder_rescan_keeps_creation_options(qapp, tmp_path, monkeypatch):
     回归场景:CONTENT 模式扫描大目录 → 用户把「默认比较模式」改为 binary →
     F5 重扫不得静默按 binary(大小+64KiB 哈希)重判而误报「相同」。
     """
-    from nixmerge.core.types import CompareMode
+    from twinscope.core.types import CompareMode
 
     _fresh_settings(tmp_path, monkeypatch)
     mw._settings().setValue("folder/default_mode", "content")

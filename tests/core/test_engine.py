@@ -1,6 +1,6 @@
-from nixmerge.core.diff.engine import build_hunks, build_mapping, compare
-from nixmerge.core.rules.ruleset import BUILT_IN, RuleSet
-from nixmerge.core import types as T
+from twinscope.core.diff.engine import build_hunks, build_mapping, compare
+from twinscope.core.rules.ruleset import BUILT_IN, RuleSet
+from twinscope.core import types as T
 
 
 def test_build_hunks_basic():

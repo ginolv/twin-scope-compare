@@ -1,7 +1,7 @@
 import codecs
 
-from nixmerge.core import types as T
-from nixmerge.core.text.encoding import decode_bytes, looks_binary
+from twinscope.core import types as T
+from twinscope.core.text.encoding import decode_bytes, looks_binary
 
 
 def test_utf8():

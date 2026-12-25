@@ -11,7 +11,7 @@ import pytest
 from PySide6.QtCore import QSize
 from PySide6.QtGui import QIcon, QImage
 
-from nixmerge.gui.app_icon import ICON_SIZES, build_icon, render_icon_pixmap
+from twinscope.gui.app_icon import ICON_SIZES, build_icon, render_icon_pixmap
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -68,7 +68,7 @@ def test_build_icon_multi_size(qapp):
 # ---- 运行时接线(main() 与 MainWindow) ----
 
 def test_main_window_icon(qapp):
-    from nixmerge.gui import main_window as mw
+    from twinscope.gui import main_window as mw
 
     w = mw.MainWindow()
     assert not w.windowIcon().isNull()
@@ -78,10 +78,10 @@ def test_main_window_icon(qapp):
 def test_main_sets_app_icon(qapp, monkeypatch):
     from PySide6.QtWidgets import QApplication
 
-    from nixmerge.gui import main_window as mw
+    from twinscope.gui import main_window as mw
 
     monkeypatch.setattr(QApplication, "exec", lambda self: 0)
-    monkeypatch.setattr(sys, "argv", ["nixmerge"])
+    monkeypatch.setattr(sys, "argv", ["twinscope"])
     assert mw.main() == 0
     app = QApplication.instance()
     assert app is not None
@@ -94,8 +94,8 @@ def test_main_sets_app_icon(qapp, monkeypatch):
 def test_gen_icon_main_produces_artifacts(qapp, tmp_path):
     gen = _load_gen_icon()
     gen.main(str(tmp_path))
-    png = tmp_path / "nixmerge-256.png"
-    ico = tmp_path / "nixmerge.ico"
+    png = tmp_path / "twinscope-256.png"
+    ico = tmp_path / "twinscope.ico"
     assert png.is_file() and png.stat().st_size > 0
     assert ico.is_file() and ico.stat().st_size > 0
     img = QImage(str(png))
@@ -107,7 +107,7 @@ def test_gen_icon_main_produces_artifacts(qapp, tmp_path):
 def test_gen_icon_ico_entries_are_valid_png(qapp, tmp_path):
     gen = _load_gen_icon()
     gen.main(str(tmp_path))
-    for w, h, blob in _ico_entries((tmp_path / "nixmerge.ico").read_bytes()):
+    for w, h, blob in _ico_entries((tmp_path / "twinscope.ico").read_bytes()):
         img = QImage.fromData(blob)
         assert not img.isNull()
         assert img.width() == w and img.height() == h
@@ -154,7 +154,7 @@ def test_committed_assets_match_regeneration(qapp, tmp_path):
     """assets/ 内已提交产物必须与当前绘制程序再生成结果逐字节一致。"""
     gen = _load_gen_icon()
     gen.main(str(tmp_path))
-    for name in ("nixmerge-256.png", "nixmerge.ico"):
+    for name in ("twinscope-256.png", "twinscope.ico"):
         committed = ROOT / "assets" / name
         assert committed.is_file(), f"缺少已提交资产:{committed}"
         assert committed.read_bytes() == (tmp_path / name).read_bytes(), (

@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from nixmerge.core.image import AlignMode, ImageAlignError, diff_images
+from twinscope.core.image import AlignMode, ImageAlignError, diff_images
 
 
 def _img(h=4, w=4, rgba=(10, 20, 30, 255)) -> np.ndarray:

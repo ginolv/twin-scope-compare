@@ -1,6 +1,6 @@
 """最近对比会话测试(五期):记录/去重/重开分派/文件菜单子菜单/首页面板。"""
-from nixmerge.gui.session import SessionKind, SideSource
-from nixmerge.gui import main_window as mw
+from twinscope.gui.session import SessionKind, SideSource
+from twinscope.gui import main_window as mw
 from tests.gui.helpers import make_mw, two_files, write_tree
 
 

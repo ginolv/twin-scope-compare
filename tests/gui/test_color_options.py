@@ -15,14 +15,14 @@ import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 
-from nixmerge.core import types as T
-from nixmerge.core.rules.ruleset import BUILT_IN
-from nixmerge.core.scan.scanner import FolderScanner
-from nixmerge.gui import main_window as mw
-from nixmerge.gui.blank_text_view import TextEditorView
-from nixmerge.gui.image_view import ImageSessionView
-from nixmerge.gui.options_dialog import _COLOR_GROUPS, OPTION_DEFAULTS, OptionsDialog
-from nixmerge.gui.session import (
+from twinscope.core import types as T
+from twinscope.core.rules.ruleset import BUILT_IN
+from twinscope.core.scan.scanner import FolderScanner
+from twinscope.gui import main_window as mw
+from twinscope.gui.blank_text_view import TextEditorView
+from twinscope.gui.image_view import ImageSessionView
+from twinscope.gui.options_dialog import _COLOR_GROUPS, OPTION_DEFAULTS, OptionsDialog
+from twinscope.gui.session import (
     FolderSession,
     HexSession,
     SideSource,
@@ -30,7 +30,7 @@ from nixmerge.gui.session import (
     TextCompareSession,
     TripleSession,
 )
-from nixmerge.gui.theme import _LIGHT, color_override, set_color_override, view_colors
+from twinscope.gui.theme import _LIGHT, color_override, set_color_override, view_colors
 from tests.gui.helpers import make_mw, write_tree
 from tests.gui.test_theme_colors import INVENTORY
 
@@ -59,7 +59,7 @@ def _pair():
     a = np.full((4, 4, 4), (10, 20, 30, 255), dtype=np.uint8)
     b = a.copy()
     b[0, 0] = (250, 0, 0, 255)
-    from nixmerge.core.image import diff_images
+    from twinscope.core.image import diff_images
 
     return a, b, diff_images(a, b)
 

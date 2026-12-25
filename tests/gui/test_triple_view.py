@@ -1,9 +1,9 @@
 """Task 10C 三栏对比视图:三 DiffTextView 复用渲染、滚动同步、染色语义与导航顺序。"""
-from nixmerge.core.diff.triple import diff_triple
-from nixmerge.gui.session import SessionKind, TripleSession
-from nixmerge.gui.text_view import DiffTextView
-from nixmerge.gui.theme import view_colors
-from nixmerge.gui.triple_view import TripleTextView
+from twinscope.core.diff.triple import diff_triple
+from twinscope.gui.session import SessionKind, TripleSession
+from twinscope.gui.text_view import DiffTextView
+from twinscope.gui.theme import view_colors
+from twinscope.gui.triple_view import TripleTextView
 
 
 def _result():

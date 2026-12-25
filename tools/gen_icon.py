@@ -1,4 +1,4 @@
-"""生成打包用图标资产:nixmerge-256.png 与 nixmerge.ico(多尺寸)。
+"""生成打包用图标资产:twinscope-256.png 与 twinscope.ico(多尺寸)。
 
 用法(仓库根):
     QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe tools/gen_icon.py assets
@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice
 from PySide6.QtWidgets import QApplication
 
-from nixmerge.gui.app_icon import ICON_SIZES, render_icon_pixmap
+from twinscope.gui.app_icon import ICON_SIZES, render_icon_pixmap
 
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -68,8 +68,8 @@ def main(out_dir: str) -> None:
     assert app  # 离屏 QPixmap 生成需存活的 QGuiApplication
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    png_path = out / "nixmerge-256.png"
-    ico_path = out / "nixmerge.ico"
+    png_path = out / "twinscope-256.png"
+    ico_path = out / "twinscope.ico"
     if not render_icon_pixmap(256).save(str(png_path), "PNG"):
         raise RuntimeError(f"图标 PNG 落盘失败:{png_path}")
     _write_ico(str(ico_path))

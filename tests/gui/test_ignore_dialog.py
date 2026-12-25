@@ -1,5 +1,5 @@
 """忽略样式确认对话框测试(五期):预填回显 + 解析规则(去空白/空行/重复)。"""
-from nixmerge.gui.ignore_dialog import IgnorePatternDialog
+from twinscope.gui.ignore_dialog import IgnorePatternDialog
 
 
 def test_pattern_dialog_prefill_and_parse(qapp):

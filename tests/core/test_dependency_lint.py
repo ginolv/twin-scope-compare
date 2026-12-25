@@ -2,12 +2,12 @@ import ast
 import sys
 from pathlib import Path
 
-CORE = Path(__file__).resolve().parents[2] / "src" / "nixmerge" / "core"
-APP = Path(__file__).resolve().parents[2] / "src" / "nixmerge" / "app"
-SRC = CORE.parent  # src/nixmerge
+CORE = Path(__file__).resolve().parents[2] / "src" / "twinscope" / "core"
+APP = Path(__file__).resolve().parents[2] / "src" / "twinscope" / "app"
+SRC = CORE.parent  # src/twinscope
 BANNED = ("PySide6", "PyQt5", "PyQt6")
-UPWARD = ("nixmerge.app", "nixmerge.gui")
-UPWARD_APP = ("nixmerge.gui",)
+UPWARD = ("twinscope.app", "twinscope.gui")
+UPWARD_APP = ("twinscope.gui",)
 STDLIB = frozenset(sys.stdlib_module_names)
 
 # app 层结构性 Qt 白名单(模块 → 允许的 PySide6 子模块;偏离申报):
@@ -25,8 +25,8 @@ APP_THIRD_PARTY = {"charset_normalizer", "numpy"}
 
 def _imports(path: Path) -> list[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    rel = path.relative_to(SRC.parent)  # 例: nixmerge/core/text/linesplit.py
-    pkg = list(rel.with_suffix("").parts[:-1])  # 例: ['nixmerge', 'core', 'text']
+    rel = path.relative_to(SRC.parent)  # 例: twinscope/core/text/linesplit.py
+    pkg = list(rel.with_suffix("").parts[:-1])  # 例: ['twinscope', 'core', 'text']
     mods: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -69,7 +69,7 @@ def test_core_third_party_allowlist():
     for py in CORE.rglob("*.py"):
         for mod in _imports(py):
             top = mod.split(".")[0]
-            if top in BANNED or top.startswith("nixmerge"):
+            if top in BANNED or top.startswith("twinscope"):
                 continue
             if top in ("os", "sys", "re", "json", "hashlib", "threading", "time",
                        "dataclasses", "enum", "typing", "codecs", "collections",
@@ -87,14 +87,14 @@ def test_upward_check_sees_through_relative_imports(tmp_path):
     probe.write_text("from ..gui.main_window import MainWindow\n", encoding="utf-8")
     try:
         mods = _imports(probe)
-        assert "nixmerge.gui.main_window" in mods
+        assert "twinscope.gui.main_window" in mods
         bad = [m for m in mods if m.startswith(UPWARD)]
         assert bad  # UPWARD 检查能捕获
     finally:
         probe.unlink()
 
 
-# ---- APP 探针(phase2 积压:src/nixmerge/app 纳入扫描) ----
+# ---- APP 探针(phase2 积压:src/twinscope/app 纳入扫描) ----
 
 def _app_qt_outside_allowlist() -> list[str]:
     """PyQt 备选绑定全禁;PySide6 仅白名单模块的允许子模块(不含 QtWidgets)。"""
@@ -125,7 +125,7 @@ def test_app_third_party_allowlist():
         allowed_qt = APP_QT_STRUCTURAL.get(py.name, ())
         for mod in _imports(py):
             top = mod.split(".")[0]
-            if top.startswith("nixmerge") or top in STDLIB:
+            if top.startswith("twinscope") or top in STDLIB:
                 continue
             if top == "PySide6" and any(
                 mod == a or mod.startswith(a + ".") for a in allowed_qt
@@ -151,7 +151,7 @@ def test_app_upward_check_sees_through_relative_imports(tmp_path):
     probe.write_text("from ..gui.main_window import MainWindow\n", encoding="utf-8")
     try:
         mods = _imports(probe)
-        assert "nixmerge.gui.main_window" in mods
+        assert "twinscope.gui.main_window" in mods
         bad = [m for m in mods if m.startswith(UPWARD_APP)]
         assert bad  # UPWARD 检查能捕获
     finally:

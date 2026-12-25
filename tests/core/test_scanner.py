@@ -3,9 +3,9 @@ import time
 
 import pytest
 
-from nixmerge.core import types as T
-from nixmerge.core.rules.ruleset import BUILT_IN, RuleSet
-from nixmerge.core.scan.scanner import FolderScanner, classify_entry
+from twinscope.core import types as T
+from twinscope.core.rules.ruleset import BUILT_IN, RuleSet
+from twinscope.core.scan.scanner import FolderScanner, classify_entry
 
 
 def _entry(rel, is_dir=False, size=10, mtime_ns=0, side="l"):
@@ -152,7 +152,7 @@ class TestScanner:
                 raise PermissionError(13, "模拟不可读")
             return real(path)
 
-        monkeypatch.setattr("nixmerge.core.scan.scanner.os.scandir", fake_scandir)
+        monkeypatch.setattr("twinscope.core.scan.scanner.os.scandir", fake_scandir)
         res = FolderScanner().compare(
             str(lp), str(rp), T.CompareOptions(mode=T.CompareMode.SIZE), BUILT_IN["default"]
         )
@@ -239,7 +239,7 @@ class TestCodepageTolerance:
 
     def test_oversized_pair_skips_slow_path_when_on(self, tmp_path, monkeypatch):
         # 大小护栏(评审 Important):超限文件不整载解码,按解码失败语义维持「不同」
-        monkeypatch.setattr("nixmerge.core.scan.scanner._CODEPAGE_MAX_BYTES", 10)
+        monkeypatch.setattr("twinscope.core.scan.scanner._CODEPAGE_MAX_BYTES", 10)
         assert self._one(tmp_path, self.TEXT.encode("gbk"), self.TEXT.encode("utf-8"),
                          ignore_codepage=True) is T.EntryStatus.DIFFERENT
 
@@ -271,7 +271,7 @@ class TestCodepageTolerance:
 
     def test_identical_bytes_skip_slow_path(self, tmp_path, monkeypatch):
         calls: list[int] = []
-        monkeypatch.setattr("nixmerge.core.scan.scanner._codepage_equal",
+        monkeypatch.setattr("twinscope.core.scan.scanner._codepage_equal",
                             lambda *a, **k: calls.append(1) or False)
         assert self._one(tmp_path, b"abc\n", b"abc\n",
                          ignore_codepage=True) is T.EntryStatus.SAME
@@ -279,7 +279,7 @@ class TestCodepageTolerance:
 
     def test_slow_path_only_on_hash_mismatch_pair(self, tmp_path, monkeypatch):
         calls: list[int] = []
-        monkeypatch.setattr("nixmerge.core.scan.scanner._codepage_equal",
+        monkeypatch.setattr("twinscope.core.scan.scanner._codepage_equal",
                             lambda *a, **k: calls.append(1) or True)
         lp, rp = tmp_path / "l", tmp_path / "r"
         _mk_raw(str(lp), {"same.txt": b"abc\n", "cp.txt": self.TEXT.encode("gbk")})
@@ -294,7 +294,7 @@ class TestCodepageTolerance:
 
     def test_slow_path_not_invoked_when_off(self, tmp_path, monkeypatch):
         calls: list[int] = []
-        monkeypatch.setattr("nixmerge.core.scan.scanner._codepage_equal",
+        monkeypatch.setattr("twinscope.core.scan.scanner._codepage_equal",
                             lambda *a, **k: calls.append(1) or False)
         assert self._one(tmp_path, self.TEXT.encode("gbk"),
                          self.TEXT.encode("utf-8")) is T.EntryStatus.DIFFERENT

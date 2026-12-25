@@ -3,7 +3,7 @@ import struct
 import numpy as np
 import pytest
 
-from nixmerge.app.image_loader import (
+from twinscope.app.image_loader import (
     ImageDecodeError,
     ImageTooLargeError,
     load_image_array,

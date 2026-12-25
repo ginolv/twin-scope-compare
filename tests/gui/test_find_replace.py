@@ -10,20 +10,20 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QShortcut
 from PySide6.QtTest import QTest
 
-from nixmerge.core.diff.engine import compare
-from nixmerge.core.rules.ruleset import BUILT_IN
-from nixmerge.gui.blank_text_view import TextEditorView
-from nixmerge.gui.find_bar import (
+from twinscope.core.diff.engine import compare
+from twinscope.core.rules.ruleset import BUILT_IN
+from twinscope.gui.blank_text_view import TextEditorView
+from twinscope.gui.find_bar import (
     MODE_REGEX,
     FindBar,
     first_match,
     make_regex,
     replace_matches,
 )
-from nixmerge.gui.folding import FoldController
-from nixmerge.gui.session import SessionKind, SideSource, TextCompareSession
-from nixmerge.gui.theme import view_colors
-from nixmerge.gui.text_view import TextCompareView
+from twinscope.gui.folding import FoldController
+from twinscope.gui.session import SessionKind, SideSource, TextCompareSession
+from twinscope.gui.theme import view_colors
+from twinscope.gui.text_view import TextCompareView
 from tests.gui.helpers import make_mw, two_files
 
 LEFT = "apple\nberry\ncherry\n"

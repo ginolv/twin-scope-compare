@@ -1,6 +1,6 @@
 from PySide6.QtGui import QPalette
 
-from nixmerge.gui.theme import apply_theme, resolve, view_colors
+from twinscope.gui.theme import apply_theme, resolve, view_colors
 
 
 def test_apply_dark(qapp):

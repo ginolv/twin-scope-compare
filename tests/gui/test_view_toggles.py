@@ -8,15 +8,15 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QDialog
 
-from nixmerge.core.diff.engine import compare
-from nixmerge.core.rules.ruleset import BUILT_IN
-from nixmerge.gui import main_window as mw
-from nixmerge.gui.main_window import load_options
-from nixmerge.gui.options_dialog import OPTION_DEFAULTS
-from nixmerge.gui.session import SessionKind, SideSource, TextCompareSession
-from nixmerge.gui.text_view import TextCompareView, _wrap_breaks
-from nixmerge.gui.triple_view import TripleTextView
-from nixmerge.gui.theme import view_colors
+from twinscope.core.diff.engine import compare
+from twinscope.core.rules.ruleset import BUILT_IN
+from twinscope.gui import main_window as mw
+from twinscope.gui.main_window import load_options
+from twinscope.gui.options_dialog import OPTION_DEFAULTS
+from twinscope.gui.session import SessionKind, SideSource, TextCompareSession
+from twinscope.gui.text_view import TextCompareView, _wrap_breaks
+from twinscope.gui.triple_view import TripleTextView
+from twinscope.gui.theme import view_colors
 from tests.gui.helpers import make_mw, two_files
 
 LEFT = "apple\nberry\ncherry\n"

@@ -1,9 +1,9 @@
 from PySide6.QtCore import QModelIndex, QItemSelectionModel, Qt
 
-from nixmerge.core import types as T
-from nixmerge.core.rules.ruleset import BUILT_IN, RuleSet
-from nixmerge.core.scan.scanner import FolderScanner
-from nixmerge.gui.folder_view import FolderView, format_size
+from twinscope.core import types as T
+from twinscope.core.rules.ruleset import BUILT_IN, RuleSet
+from twinscope.core.scan.scanner import FolderScanner
+from twinscope.gui.folder_view import FolderView, format_size
 from tests.gui.helpers import write_tree
 
 
@@ -142,7 +142,7 @@ def _row(rel, status, is_dir=False):
 
 
 def test_allowed_copy_directions_matrix():
-    from nixmerge.gui.folder_view import allowed_copy_directions
+    from twinscope.gui.folder_view import allowed_copy_directions
     L, R, D, S = (T.EntryStatus.LEFT_ONLY, T.EntryStatus.RIGHT_ONLY,
                   T.EntryStatus.DIFFERENT, T.EntryStatus.SAME)
     assert allowed_copy_directions([_row("a", L)]) == {"to_right"}
@@ -192,7 +192,7 @@ def _fake_menu(monkeypatch, choose_text=None):
             return next((a for a in captured["all_actions"]
                          if a.text == choose_text), None)
 
-    import nixmerge.gui.folder_view as fv_mod
+    import twinscope.gui.folder_view as fv_mod
     monkeypatch.setattr(fv_mod, "QMenu", FakeMenu)
     return captured
 

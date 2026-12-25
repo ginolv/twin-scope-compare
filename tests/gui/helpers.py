@@ -57,7 +57,7 @@ def make_mw(qapp, monkeypatch):
     qapp 形参为调用面兼容保留(原 ``_window`` 生成器签名);QSettings 已由
     tests/gui/conftest.py 的 autouse fixture 按 tmp_path 隔离。
     """
-    from nixmerge.gui import main_window as mw
+    from twinscope.gui import main_window as mw
 
     monkeypatch.setattr(mw, "Worker", FakeWorker)
     return mw.MainWindow()
@@ -89,7 +89,7 @@ def stub_dialog(monkeypatch, name: str, returns: dict | None = None, *,
     """
     from PySide6.QtWidgets import QDialog
 
-    from nixmerge.gui import main_window as mw
+    from twinscope.gui import main_window as mw
 
     resolved = QDialog.DialogCode.Accepted if code is None else code
 

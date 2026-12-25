@@ -1,6 +1,6 @@
 import pytest
 
-from nixmerge.core import types as T
+from twinscope.core import types as T
 
 
 def test_token_cancel_and_check():

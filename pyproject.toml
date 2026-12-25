@@ -3,9 +3,9 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "nixmerge"
+name = "twinscope"
 version = "0.1.0"
-description = "NixMerge 双镜比对套件(Python/PySide6 版)"
+description = "TwinScope 双镜比对套件(Python/PySide6 版)"
 requires-python = ">=3.11"
 dependencies = ["PySide6>=6.6", "charset-normalizer>=3.3", "numpy>=1.26", "Pygments>=2.17"]
 
@@ -13,10 +13,10 @@ dependencies = ["PySide6>=6.6", "charset-normalizer>=3.3", "numpy>=1.26", "Pygme
 dev = ["pytest>=8", "pyinstaller>=6"]
 
 [project.scripts]
-nixmerge = "nixmerge.gui.main:main"
+twinscope = "twinscope.gui.main:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/nixmerge"]
+packages = ["src/twinscope"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

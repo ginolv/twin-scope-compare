@@ -6,8 +6,8 @@ import random
 
 import pytest
 
-from nixmerge.core import hexdiff as hx
-from nixmerge.core.hexdiff import (
+from twinscope.core import hexdiff as hx
+from twinscope.core.hexdiff import (
     HexFileReader,
     diff_hex,
     format_c_array,
@@ -15,7 +15,7 @@ from nixmerge.core.hexdiff import (
     read_row,
     row_count,
 )
-from nixmerge.core.types import CancellationToken, CancelledError
+from twinscope.core.types import CancellationToken, CancelledError
 
 
 def _mkfile(tmp_path, name, data: bytes) -> str:

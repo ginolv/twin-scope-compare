@@ -1,5 +1,5 @@
 """core/table 解析与对齐矩阵。"""
-from nixmerge.core.table import TableData, align_tables, parse_table
+from twinscope.core.table import TableData, align_tables, parse_table
 
 
 def _write(tmp_path, name, text, enc="utf-8"):

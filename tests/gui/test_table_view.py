@@ -1,14 +1,14 @@
 """表格比较视图:模型计数/染色/统计栏/双表同步滚动(spec phase2 §5.2)。"""
 from PySide6.QtCore import Qt
 
-from nixmerge.core.table import (
+from twinscope.core.table import (
     AlignedTableRow,
     TableData,
     TableDiffResult,
     align_tables,
 )
-from nixmerge.gui.table_view import TableCompareView, TableModel
-from nixmerge.gui.theme import ViewColors, view_colors
+from twinscope.gui.table_view import TableCompareView, TableModel
+from twinscope.gui.theme import ViewColors, view_colors
 
 C = view_colors("light")
 

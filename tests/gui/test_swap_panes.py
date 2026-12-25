@@ -8,10 +8,10 @@ from __future__ import annotations
 
 from PySide6.QtTest import QTest
 
-from nixmerge.core.diff.engine import compare
-from nixmerge.core.rules.ruleset import BUILT_IN
-from nixmerge.gui.image_view import ImageSessionView
-from nixmerge.gui.session import (
+from twinscope.core.diff.engine import compare
+from twinscope.core.rules.ruleset import BUILT_IN
+from twinscope.gui.image_view import ImageSessionView
+from twinscope.gui.session import (
     FolderSession,
     HexSession,
     SessionKind,
@@ -20,7 +20,7 @@ from nixmerge.gui.session import (
     TextCompareSession,
     TripleSession,
 )
-from nixmerge.gui.theme import view_colors
+from twinscope.gui.theme import view_colors
 from tests.gui.helpers import make_mw, two_files
 
 LEFT = "apple\nberry\ncherry\n"

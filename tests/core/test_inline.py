@@ -1,5 +1,5 @@
-from nixmerge.core import types as T
-from nixmerge.core.diff.inline import InlineSpanCache, inline_spans, strip_eol
+from twinscope.core import types as T
+from twinscope.core.diff.inline import InlineSpanCache, inline_spans, strip_eol
 
 
 def test_strip_eol():

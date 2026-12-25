@@ -35,7 +35,7 @@ class HomeWidget(QWidget):
         self.setAcceptDrops(True)
         lay = QVBoxLayout(self)
         lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        title = QLabel("NixMerge 双镜比对")
+        title = QLabel("TwinScope 双镜比对")
         f = title.font()
         f.setPointSize(20)
         f.setBold(True)

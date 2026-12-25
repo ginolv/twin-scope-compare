@@ -1,5 +1,5 @@
 """core/highlight.py 语言检测矩阵(零 pygments import,纯映射)。"""
-from nixmerge.core.highlight import EXT_LANG, detect_language
+from twinscope.core.highlight import EXT_LANG, detect_language
 
 
 def test_extension_matrix():
@@ -25,7 +25,7 @@ def test_module_needs_no_third_party_imports():
     import ast
     from pathlib import Path
 
-    tree = ast.parse(Path(__file__).parents[2].joinpath("src/nixmerge/core/highlight.py").read_text("utf-8"))
+    tree = ast.parse(Path(__file__).parents[2].joinpath("src/twinscope/core/highlight.py").read_text("utf-8"))
     mods = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):

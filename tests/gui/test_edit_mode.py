@@ -2,9 +2,9 @@
 import pytest
 from PySide6.QtWidgets import QMessageBox
 
-from nixmerge.gui import main_window as mw
-from nixmerge.gui.session import SessionKind, SideSource, TextCompareSession
-from nixmerge.gui.theme import view_colors
+from twinscope.gui import main_window as mw
+from twinscope.gui.session import SessionKind, SideSource, TextCompareSession
+from twinscope.gui.theme import view_colors
 from tests.gui.helpers import make_mw, stub_question as _stub_question, two_files
 
 
@@ -329,8 +329,8 @@ def test_rerun_editor_route_reports_live_diff_hint(qapp, tmp_path, monkeypatch):
 # ---- worker 契约扩展:_text_task 返回原文/编码/主流EOL,_text_done 回填缓存 ----
 
 def test_text_task_returns_texts_and_encodings(qapp, tmp_path):
-    from nixmerge.core.rules.ruleset import BUILT_IN
-    from nixmerge.core.types import DiffOptions
+    from twinscope.core.rules.ruleset import BUILT_IN
+    from twinscope.core.types import DiffOptions
 
     a, b = _files(tmp_path)
     payload = mw.MainWindow._text_task(
@@ -351,8 +351,8 @@ def test_text_task_returns_texts_and_encodings(qapp, tmp_path):
 
 
 def test_text_done_fills_cache_and_encodings(qapp, tmp_path, monkeypatch):
-    from nixmerge.core.diff.engine import compare
-    from nixmerge.core.rules.ruleset import BUILT_IN
+    from twinscope.core.diff.engine import compare
+    from twinscope.core.rules.ruleset import BUILT_IN
 
     w = make_mw(qapp, monkeypatch)
     s = _rich_session(tmp_path)
@@ -369,8 +369,8 @@ def test_text_done_fills_cache_and_encodings(qapp, tmp_path, monkeypatch):
 
 def test_enter_editing_refused_when_file_side_unreadable(qapp, tmp_path, monkeypatch):
     """终审 C2:冷缓存 + 同步读取失败(超大/二进制/IO)→ 拒进编辑态,绝不缓存 ""。"""
-    import nixmerge.gui.session as se
-    from nixmerge.core.types import FileTooLargeError
+    import twinscope.gui.session as se
+    from twinscope.core.types import FileTooLargeError
 
     def _boom(path, opt, token=None):
         raise FileTooLargeError(f"文件 300.0 MB 超过 200 MB 上限:{path}")
@@ -401,7 +401,7 @@ def test_enter_editing_refused_when_file_vanished(qapp, tmp_path):
 
 def test_enter_editing_refused_reports_each_unreadable_side(qapp, tmp_path, monkeypatch):
     """终审 C2:两侧均不可读 → 每侧各报一条「无法进入编辑模式」。"""
-    import nixmerge.gui.session as se
+    import twinscope.gui.session as se
 
     def _boom(path, opt, token=None):
         raise OSError("vanished")
@@ -419,8 +419,8 @@ def test_enter_editing_refused_reports_each_unreadable_side(qapp, tmp_path, monk
 
 def test_window_f4_refused_when_unreadable_stays_browse(qapp, tmp_path, monkeypatch):
     """终审 C2(窗口路径):F4 拒进编辑态 → act_edit 文案不变(不得卡在「退出编辑」)。"""
-    import nixmerge.gui.session as se
-    from nixmerge.core.types import FileTooLargeError
+    import twinscope.gui.session as se
+    from twinscope.core.types import FileTooLargeError
 
     monkeypatch.setattr(
         se, "load_text_side",

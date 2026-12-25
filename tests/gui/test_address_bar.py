@@ -1,14 +1,14 @@
 """对比对象地址条(五期追加需求 §8.2)+ 文本会话默认空白来源。"""
 from __future__ import annotations
 
-from nixmerge.gui.address_bar import (
+from twinscope.gui.address_bar import (
     BLANK_LABEL,
     CLIPBOARD_LABEL,
     AddressBar,
     source_label,
 )
-from nixmerge.gui.session import FolderSession, SideSource, TextCompareSession
-from nixmerge.gui.theme import view_colors
+from twinscope.gui.session import FolderSession, SideSource, TextCompareSession
+from twinscope.gui.theme import view_colors
 
 
 def _folder_session(tmp_path) -> tuple[FolderSession, str, str]:
@@ -74,7 +74,7 @@ def test_text_session_addresses_by_source(qapp, tmp_path):
 
 
 def test_text_compare_dialog_defaults_to_blank(qapp):
-    from nixmerge.gui.setup_dialogs import TextCompareSetupDialog
+    from twinscope.gui.setup_dialogs import TextCompareSetupDialog
 
     dlg = TextCompareSetupDialog()
     assert dlg._modes == {"left": "blank", "right": "blank"}

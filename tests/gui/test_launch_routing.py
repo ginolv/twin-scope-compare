@@ -1,7 +1,7 @@
 """Task 10B 启动参数路由冒烟:LaunchRequest 消费复用既有会话创建入口(规格 phase1c §2)。"""
-from nixmerge.app.launch_args import LaunchError, LaunchRequest
-from nixmerge.gui import main_window as mw
-from nixmerge.gui.session import SessionKind, SideSource
+from twinscope.app.launch_args import LaunchError, LaunchRequest
+from twinscope.gui import main_window as mw
+from twinscope.gui.session import SessionKind, SideSource
 from tests.gui.helpers import FakeWorker, stub_dialog, two_files, wait_until
 
 
@@ -113,7 +113,7 @@ def _assert_critical_only(monkeypatch, w, req, expected_msg):
     assert w.stack.currentWidget() is w.home  # 回首页
     assert len(shown) == 1
     parent, title, text = shown[0]
-    assert parent is None and title == "NixMerge"
+    assert parent is None and title == "TwinScope"
     assert text == expected_msg
 
 
@@ -205,6 +205,6 @@ def test_main_shows_window_before_startup_sessions(qapp, monkeypatch):
     monkeypatch.setattr(mw, "MainWindow", _FakeWin)
     monkeypatch.setattr(mw, "_startup_sessions", lambda w, argv: order.append("startup"))
     monkeypatch.setattr(mw.QApplication, "exec", staticmethod(lambda: 0))
-    monkeypatch.setattr(sys, "argv", ["nixmerge"])
+    monkeypatch.setattr(sys, "argv", ["twinscope"])
     assert mw.main() == 0
     assert order == ["show", "startup"], "show 必须先于 _startup_sessions"

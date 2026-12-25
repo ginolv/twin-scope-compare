@@ -1,7 +1,7 @@
 """Task 10C 三方 diff 引擎:base 行锚定对齐、单侧插入只扩本栏、hunk/导航映射、熔断。"""
-from nixmerge.core import types as T
-from nixmerge.core.diff.triple import TripleNav, TripleRow, diff_triple
-from nixmerge.core.rules.ruleset import BUILT_IN, RuleSet
+from twinscope.core import types as T
+from twinscope.core.diff.triple import TripleNav, TripleRow, diff_triple
+from twinscope.core.rules.ruleset import BUILT_IN, RuleSet
 
 
 def test_base_rows_align_b_insert_expands_only_b():

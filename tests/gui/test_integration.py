@@ -1,6 +1,6 @@
 
-from nixmerge.gui import main_window as mw
-from nixmerge.gui.session import SessionKind, SideSource
+from twinscope.gui import main_window as mw
+from twinscope.gui.session import SessionKind, SideSource
 from tests.gui.helpers import wait_until, write_tree
 
 
@@ -70,10 +70,10 @@ def test_text_compare_clipboard_source_editor_route(qapp, tmp_path):
 
 
 def test_stale_generation_results_ignored(qapp, tmp_path):
-    from nixmerge.core.diff.engine import compare
-    from nixmerge.core.rules.ruleset import BUILT_IN
-    from nixmerge.gui.session import TextCompareSession
-    from nixmerge.gui.theme import view_colors
+    from twinscope.core.diff.engine import compare
+    from twinscope.core.rules.ruleset import BUILT_IN
+    from twinscope.gui.session import TextCompareSession
+    from twinscope.gui.theme import view_colors
 
     w = mw.MainWindow()
     stale = compare("x\n", "y\n", BUILT_IN["default"])

@@ -2,8 +2,8 @@ import hashlib
 
 import pytest
 
-from nixmerge.core import types as T
-from nixmerge.core.hashring import bytes_hash, file_hash
+from twinscope.core import types as T
+from twinscope.core.hashring import bytes_hash, file_hash
 
 
 def test_bytes_hash_matches_blake2b():

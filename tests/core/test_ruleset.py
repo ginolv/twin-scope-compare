@@ -1,6 +1,6 @@
 import pytest
 
-from nixmerge.core.rules.ruleset import BUILT_IN, RuleSet, get_rule, glob_to_regex
+from twinscope.core.rules.ruleset import BUILT_IN, RuleSet, get_rule, glob_to_regex
 
 
 def test_glob_star_not_cross_dir():

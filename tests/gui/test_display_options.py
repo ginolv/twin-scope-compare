@@ -13,19 +13,19 @@ import pytest
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QTextOption
 from PySide6.QtWidgets import QPlainTextEdit
 
-from nixmerge.core.types import Hunk, RowMapping, TextDiffResult
-from nixmerge.gui import main_window as mw
-from nixmerge.gui.blank_text_view import TextEditorView
-from nixmerge.gui.highlight_palette import highlight_palette
-from nixmerge.gui.options_dialog import OPTION_DEFAULTS, OptionsDialog
-from nixmerge.gui.session import (
+from twinscope.core.types import Hunk, RowMapping, TextDiffResult
+from twinscope.gui import main_window as mw
+from twinscope.gui.blank_text_view import TextEditorView
+from twinscope.gui.highlight_palette import highlight_palette
+from twinscope.gui.options_dialog import OPTION_DEFAULTS, OptionsDialog
+from twinscope.gui.session import (
     SessionKind,
     SideSource,
     TextCompareSession,
     TripleSession,
 )
-from nixmerge.gui.text_view import DiffTextView, _layout_for, expand_tabs_visual
-from nixmerge.gui.theme import view_colors
+from twinscope.gui.text_view import DiffTextView, _layout_for, expand_tabs_visual
+from twinscope.gui.theme import view_colors
 from tests.gui.helpers import wait_until
 
 

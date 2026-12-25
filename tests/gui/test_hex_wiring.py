@@ -9,12 +9,12 @@ import pytest
 from PySide6.QtGui import QShortcut
 from PySide6.QtWidgets import QDialog, QMessageBox
 
-from nixmerge.core.hexdiff import diff_hex
-from nixmerge.gui import hex_view as hv
-from nixmerge.gui import main_window as mw
-from nixmerge.gui.home import CARDS, HomeWidget
-from nixmerge.gui.session import HexSession, SessionKind, SideSource
-from nixmerge.gui.setup_dialogs import HexSetupDialog
+from twinscope.core.hexdiff import diff_hex
+from twinscope.gui import hex_view as hv
+from twinscope.gui import main_window as mw
+from twinscope.gui.home import CARDS, HomeWidget
+from twinscope.gui.session import HexSession, SessionKind, SideSource
+from twinscope.gui.setup_dialogs import HexSetupDialog
 from tests.gui.helpers import (
     FakeWorker,
     stub_dialog,
@@ -238,7 +238,7 @@ def test_hex_sessions_push_recents(qapp, tmp_path, monkeypatch):
 # ---- reader 生命周期:替换 close 旧结果;cleanup close 当前结果 ----
 
 def test_session_set_result_replacement_closes_old(qapp, tmp_path):
-    from nixmerge.core.hexdiff import diff_hex
+    from twinscope.core.hexdiff import diff_hex
 
     lp, rp = _two_bins(tmp_path)
     s = HexSession(mw.view_colors("light"), {"l": lp, "r": rp})

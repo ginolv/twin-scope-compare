@@ -8,12 +8,12 @@
 from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QColor, QMouseEvent
 
-from nixmerge.core.diff.engine import compare
-from nixmerge.core.rules.ruleset import BUILT_IN
-from nixmerge.gui.folding import FoldController, build_fold_segments
-from nixmerge.gui.overview_bar import OverviewBar
-from nixmerge.gui.text_view import TextCompareView
-from nixmerge.gui.theme import view_colors
+from twinscope.core.diff.engine import compare
+from twinscope.core.rules.ruleset import BUILT_IN
+from twinscope.gui.folding import FoldController, build_fold_segments
+from twinscope.gui.overview_bar import OverviewBar
+from twinscope.gui.text_view import TextCompareView
+from twinscope.gui.theme import view_colors
 
 
 # ---- 构造辅助 ----
